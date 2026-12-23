@@ -7,7 +7,7 @@ not affiliated with Instruō. The module's manual was used only to understand wh
 
 In Logic: **Audio FX > Audio Units > particledots > KIOKUITO** (mono, stereo or mono-to-stereo).
 
-Status: **milestone 1 of 3 (version 0.1.0), built; waiting for its test in Logic.**
+Status: **milestone 1 of 3 (version 0.1.0) finished: tested in Logic on both Macs on 23 December 2026.** Milestone 2 is next.
 
 ## First loop
 
@@ -176,4 +176,11 @@ Every push runs the **Build KIOKUITO** workflow (GitHub Actions). Nothing is com
 
 ## Test results
 
-None yet: 0.1.0 is waiting for its test in Logic.
+### 0.1.0 (milestone 1), 23 December 2026: works
+
+Tested by Bryn in Logic on both Macs (M4 Mac mini and Intel Mac, see Notes): everything works as described, no issues.
+The build tested is Actions run 51391386223 (commit 9a59281).
+
+The test list covered: installing and the panel's look; the first recording and the join; overdub, Undo and Redo; sweeping
+Speed through zero, moving Start and Length, dragging the reel; bouncing deck A to deck B with Feed; Logic's Stop and Play;
+Save, and saving, closing and reopening the project with both loops; bouncing the same part twice.

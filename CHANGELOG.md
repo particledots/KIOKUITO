@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 — milestone 1 (built; not yet tested in Logic)
+## 0.1.0 — milestone 1 (tested in Logic on both Macs, 23 December 2026: works, no issues)
 
 - Two stereo decks: first recording, Overdub, Replace (punch-in), Erase, Retrigger, one level of Undo / Redo for each deck.
 - Speed from -4x to +4x through zero, with Snap (Octaves, Steps, Semitones); the recording head moves with the tape. Start,
