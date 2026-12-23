@@ -1,5 +1,6 @@
 #include <kiokuito/LoopLibrary.h>
 
+#include <algorithm>
 #include <ctime>
 #include <filesystem>
 #include <random>
@@ -22,6 +23,9 @@ namespace
         std::strftime (b, sizeof (b), format, &v);
         return b;
     }
+    // Every open KIOKUITO in this program, so that none offers for the Trash what another is using. Lock this before any 'm'.
+    std::mutex openLock;
+    std::set<LoopLibrary*>& openOnes() { static std::set<LoopLibrary*> s; return s; }
     std::string hex (uint64_t v) { char b[24]; std::snprintf (b, sizeof (b), "%016llx", (unsigned long long) v); return b; }
 }
 
@@ -35,6 +39,8 @@ LoopLibrary::LoopLibrary (Engine& e) : engine (e)
         const auto s = fs::space (q, ec);
         return ec ? 0 : (uint64_t) s.available;
     };
+    toTrash = [] (const std::string&) { return false; };
+    { const std::lock_guard<std::mutex> g (openLock); openOnes().insert (this); }
     helper = std::thread ([this] { run(); });
 }
 
@@ -44,6 +50,8 @@ LoopLibrary::~LoopLibrary()
     { const std::lock_guard<std::mutex> g (qm); quit = true; }
     wake.notify_all();
     helper.join();
+    const std::lock_guard<std::mutex> g (openLock);
+    openOnes().erase (this);
 }
 
 uint64_t LoopLibrary::newId()
@@ -266,6 +274,16 @@ bool LoopLibrary::alreadyThere (int d, uint64_t id) const
 
 LoopLibrary::ProjectLink LoopLibrary::forProject (int d)
 {
+    const auto link = makeLink (d);
+    const std::lock_guard<std::mutex> g (m);
+    given[d] = link;
+    handed (link.now);
+    handed (link.before);
+    return link;
+}
+
+LoopLibrary::ProjectLink LoopLibrary::makeLink (int d)
+{
     {
         const std::lock_guard<std::mutex> g (m);
         if (pending[d].now.valid()) return pending[d];     // still on its way from the last project data
@@ -274,7 +292,14 @@ LoopLibrary::ProjectLink LoopLibrary::forProject (int d)
         const auto it = records.find (stamp);
         if (stamp != 0 && it != records.end())
         {
-            const auto& r = it->second;
+            auto& r = it->second;
+            // Its copy was thrown away in the Finder meanwhile (the folder is there, the file is not): write it again
+            if (! r.panel.valid() && r.project.valid() && r.projectDone)
+            {
+                std::error_code e1, e2;
+                const fs::path f (r.project.path);
+                if (fs::is_directory (f.parent_path(), e1) && ! fs::exists (f, e2) && ! e1 && ! e2) { r.project = {}; r.projectDone = r.restored = false; }
+            }
             if (r.panel.valid()) return { r.panel, r.panelDone ? Link() : lastDone[d] };
             if (r.project.valid()) return { r.project, r.projectDone ? Link() : lastDone[d] };
         }
@@ -302,6 +327,7 @@ LoopLibrary::ProjectLink LoopLibrary::forProject (int d)
             rec.project = linkTo (where, id);
             rec.projectDone = true;
             lastDone[d] = rec.project;
+            if (given[d].now.id == id) given[d].before = {};       // complete: the one before it is not needed any more
         }
         else
         {
@@ -340,6 +366,9 @@ void LoopLibrary::fromProject (int d, const ProjectLink& link)
     unsigned mine;
     {
         const std::lock_guard<std::mutex> g (m);
+        given[d] = link;
+        handed (link.now);
+        handed (link.before);
         if (pending[d].now.id == link.now.id || alreadyThere (d, link.now.id)) return;
         mine = ++turn[d];
         pending[d] = link;
@@ -385,8 +414,138 @@ void LoopLibrary::restoreNow (int d, ProjectLink link, unsigned mine, bool searc
     else { r.panel = l; r.panelDone = true; }
     lastDone[d] = l;
     loadingStamp[d] = shot->stamp;
+    if (! older && given[d].now.id == link.now.id) given[d].before = {};     // (its newest copy is there: the one before it is not needed)
     engine.load (d, shot);
     if (older) say (deck + ": the newest copy of the loop is missing; the one before it was loaded.");
+}
+
+// ------------------------------------------------------------------------------------------------ the Old loops list
+
+void LoopLibrary::handed (const Link& l)
+{
+    if (l.id == 0 || std::find (had.begin(), had.end(), l.id) != had.end()) return;
+    had.push_back (l.id);
+    if (had.size() > 1000) had.erase (had.begin(), had.end() - 1000);
+}
+
+// What this copy of the plugin needs: what its project names, what is on its decks, what is on its way or missing. (m is held)
+void LoopLibrary::addInUse (std::set<uint64_t>& ids) const
+{
+    for (int d = 0; d < 2; ++d)
+    {
+        for (const auto* p : { &given[d], &pending[d], &missing[d] }) { ids.insert (p->now.id); ids.insert (p->before.id); }
+        const auto it = records.find (engine.view (d).stamp.load());
+        if (it != records.end()) { ids.insert (it->second.panel.id); ids.insert (it->second.project.id); }
+    }
+    for (const auto& [stamp, rec] : records) if (! rec.projectDone) ids.insert (rec.project.id);          // still being written
+}
+
+// 'openLock' is held.
+std::set<uint64_t> LoopLibrary::inUseAnywhere (std::set<uint64_t>* replaced)
+{
+    std::set<uint64_t> ids;
+    for (auto* l : openOnes())
+    {
+        const std::lock_guard<std::mutex> g (l->m);
+        l->addInUse (ids);
+        if (replaced != nullptr) replaced->insert (l->had.begin(), l->had.end());
+    }
+    return ids;
+}
+
+// These files are gone: a loop they held (it can come back with Undo) is written again when the project needs it.
+void LoopLibrary::forget (const std::set<uint64_t>& ids)
+{
+    const std::lock_guard<std::mutex> g (m);
+    for (auto& [stamp, rec] : records)
+    {
+        if (ids.count (rec.panel.id) != 0)   { rec.panel = {}; rec.panelDone = false; }
+        if (ids.count (rec.project.id) != 0) { rec.project = {}; rec.projectDone = rec.restored = false; }
+    }
+    for (auto& l : lastDone) if (ids.count (l.id) != 0) l = {};
+    had.erase (std::remove_if (had.begin(), had.end(), [&] (uint64_t i) { return ids.count (i) != 0; }), had.end());
+}
+
+std::vector<uint64_t> LoopLibrary::replacedIds() const
+{
+    const std::lock_guard<std::mutex> g (m);
+    std::vector<uint64_t> v;
+    for (const auto i : had)
+        if (i != given[0].now.id && i != given[1].now.id && i != given[0].before.id && i != given[1].before.id) v.push_back (i);
+    return v;
+}
+
+void LoopLibrary::addReplaced (const std::vector<uint64_t>& ids)
+{
+    const std::lock_guard<std::mutex> g (m);
+    for (const auto i : ids) { Link l; l.id = i; handed (l); }
+}
+
+std::vector<LoopLibrary::OldLoop> LoopLibrary::oldLoops (int* number) const
+{
+    const std::lock_guard<std::mutex> g (m);
+    if (number != nullptr) *number = oldNumber;
+    return old;
+}
+
+void LoopLibrary::lookForOldLoops() { ask ([this] { listOldLoops(); }); }
+
+void LoopLibrary::listOldLoops()
+{
+    std::vector<OldLoop> found;
+    std::error_code ec;
+    const auto dir = fs::path (folder()) / "Project loops";
+    if (! folder().empty() && fs::is_directory (dir, ec))
+        for (fs::directory_iterator it (dir, fs::directory_options::skip_permission_denied, ec), end; ! ec && it != end; it.increment (ec))
+        {
+            std::error_code e2;
+            const auto& p = it->path();
+            if (! it->is_regular_file (e2) || p.extension() != ".wav") continue;
+            OldLoop o;
+            o.id = files::readId (p.string());
+            if (o.id == 0) continue;                       // not one of ours
+            o.path = p.string();
+            o.name = p.filename().string();
+            o.bytes = (uint64_t) it->file_size (e2);
+            found.push_back (std::move (o));
+        }
+    std::set<uint64_t> used, replaced;
+    { const std::lock_guard<std::mutex> g (openLock); used = inUseAnywhere (&replaced); }
+    found.erase (std::remove_if (found.begin(), found.end(), [&] (const OldLoop& o) { return used.count (o.id) != 0; }), found.end());
+    for (auto& o : found) o.replaced = replaced.count (o.id) != 0;
+    std::sort (found.begin(), found.end(), [] (const OldLoop& a, const OldLoop& b) { return a.replaced != b.replaced ? a.replaced : a.name > b.name; });      // the newest first
+    const std::lock_guard<std::mutex> g (m);
+    old = std::move (found);
+    ++oldNumber;
+}
+
+void LoopLibrary::trash (std::vector<OldLoop> chosen)
+{
+    ask ([this, chosen = std::move (chosen)]
+    {
+        int moved = 0, kept = 0;
+        double mb = 0.0;
+        for (const auto& o : chosen)
+        {
+            // Looked at again just before: still that file, and nobody has begun to use it
+            const std::lock_guard<std::mutex> g (openLock);
+            std::error_code ec;
+            const bool there = files::readId (o.path) == o.id && inUseAnywhere().count (o.id) == 0;
+            if (there && toTrash (o.path) && ! fs::exists (o.path, ec) && fs::is_directory (fs::path (o.path).parent_path(), ec))
+            {
+                ++moved;
+                mb += (double) o.bytes / 1.0e6;
+                for (auto* l : openOnes()) l->forget ({ o.id });
+            }
+            else ++kept;
+        }
+        listOldLoops();
+        const std::lock_guard<std::mutex> g (m);
+        std::string t;
+        if (moved > 0) t = std::to_string (moved) + (moved == 1 ? " old loop" : " old loops") + " moved to the Trash (" + std::to_string ((long) std::max (1.0, mb + 0.5)) + " MB).";
+        if (kept > 0) t += (t.empty() ? "" : " ") + std::to_string (kept) + " could not be moved to the Trash: nothing was deleted.";
+        if (! t.empty()) say (t);
+    });
 }
 
 void LoopLibrary::tick()

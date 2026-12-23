@@ -1,7 +1,7 @@
 // Everything the controls can say to the engine, as plain numbers. Plain C++17, no JUCE.
 //
-// The plugin has 61 controls from version 0.1.0 on. The ones that belong to milestones 2 and 3 exist (so saved projects
-// and automation never break) but the engine does not use them yet; they are not in this struct until it does.
+// The plugin has 61 controls from version 0.1.0 on. The ones that belong to milestone 3 exist (so saved projects and
+// automation never break) but the engine does not use them yet; they are not in this struct until it does.
 
 #pragma once
 
@@ -12,6 +12,10 @@ namespace kiokuito
     enum SnapMode   { SnapOff = 0, SnapOctaves, SnapSteps, SnapSemitones };
     enum RecStyle   { Overdub = 0, Replace };
     enum OnPlay     { RestartLoops = 0, KeepGoing };
+    enum MonitorMode { MonitorOn = 0, MonitorArmed, MonitorOff };
+    enum PassMode   { Looping = 0, OneShot };              // for recording and for playing
+    enum HeadsMode  { OneHead = 0, FourHeads, FourFree };  // FourFree: each playhead keeps the speed it was started with
+    enum ClockTo    { ClockOff = 0, ClockThis, ClockOther };
 
     struct DeckParams
     {
@@ -25,6 +29,15 @@ namespace kiokuito
         float inLevel = 0.5f;        // knob 0..1: 0.5 = 0 dB, 1 = +12 dB
         float dub = 0.9f;            // how much of the old sound an overdub keeps
         float outLevel = 1.0f;       // knob 0..1: 1 = 0 dB
+        // milestone 2; at these defaults a deck does exactly what it did in 0.1.0
+        float slew = 0.0f;           // knob 0..1: see slewSeconds in Curves.h
+        int   monitor = MonitorOn;
+        int   recMode = Looping, playMode = Looping;
+        int   heads = OneHead;
+        int   quant = 0;             // menu entry: see quantiseParts
+        int   recSync = 0, retrigEvery = 0;     // menu entries: see Grid.h
+        int   clocks = 4;            // clocks for each pass of the playing part
+        int   clockTo = ClockOff;
     };
 
     struct Params
@@ -40,5 +53,5 @@ namespace kiokuito
     };
 
     // The buttons that are pressed rather than switched.
-    enum Button { BtnErase = 1, BtnRetrig = 2, BtnUndo = 4 };
+    enum Button { BtnErase = 1, BtnRetrig = 2, BtnUndo = 4, BtnHeadOff = 16 };      // (8: a load, inside the deck)
 }

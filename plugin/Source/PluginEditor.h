@@ -13,6 +13,7 @@
 #include "Controls.h"
 
 #include <array>
+#include <set>
 
 // A reel: the loop's sound drawn round it, the part that plays (gold arc), the play head (blue), and the turning reel.
 // Dragging it holds and pushes the tape by hand, like the module's touch plates.
@@ -32,7 +33,8 @@ private:
     void sendDrag (bool held, float speed);
     KiokuitoAudioProcessor& proc;
     const int deck;
-    int state = 0;
+    int state = 0, others = 0;
+    std::array<float, kiokuito::kMostHeads> older {};        // where the older playheads are
     float start = 0.0f, length = 1.0f, head = 0.0f, turn = 0.0f;
     int direction = 0;
     std::array<float, kiokuito::kPictureBars> bars {};
@@ -40,6 +42,43 @@ private:
     bool holding = false;
     float lastAngle = 0.0f, pushed = 0.0f;
     double lastMove = 0.0;
+};
+
+// The Old loops list, over the middle of the panel: loop files no open KIOKUITO uses. Files are chosen by clicking them; the
+// Trash button asks once more before it does anything.
+class KkOldLoops : public juce::Component
+{
+public:
+    explicit KkOldLoops (KiokuitoAudioProcessor&);
+    void open();
+    void close();
+    void tick();                                             // takes over a new list; called with the panel's
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+    static juce::Rectangle<int> place() { return { 210, 118, 620, 520 }; }      // on the panel
+
+    // For the check program
+    KkPush& trashButton() { return trash; }
+    KkPush& allButton() { return all; }
+    KkPush& closeButton() { return closer; }
+    juce::StringArray shownRows() const;
+    int chosenCount() const;
+    juce::Point<int> rowCentre (int row) const;
+private:
+    static constexpr int kRows = 14;
+    static constexpr float kTop = 104.0f, kRowHeight = 24.0f;
+    struct Row { int loop = -1; juce::String title; };       // a loop, or a heading
+    void scroll (int by);
+    void refreshButtons();
+    juce::String sizeWords (bool onlyChosen) const;
+    KiokuitoAudioProcessor& proc;
+    std::vector<kiokuito::LoopLibrary::OldLoop> loops;
+    std::vector<Row> rows;
+    std::set<uint64_t> chosen;
+    int first = 0, number = 0;
+    bool asking = false, looking = false;
+    KkPush all { "CHOOSE ALL REPLACED" }, trash { "MOVE TO TRASH" }, closer { "CLOSE" }, up { "UP" }, down { "DOWN" };
 };
 
 class KiokuitoPanel : public juce::Component, private juce::Timer
@@ -50,9 +89,11 @@ public:
 
     void paintOverChildren (juce::Graphics&) override;
     void attachPopups (juce::Component* parent);
+    std::function<void()> onTick;
     void tickNow() { timerCallback(); }                      // for the check program: what the timer does 30 times a second
 
     std::function<void (int)> onZoomChosen;
+    std::function<void()> onOldLoops;
     juce::ComboBox& getZoomMenu() { return zoomMenu; }
 
     // For the check program
@@ -84,12 +125,13 @@ private:
     void keep (const juce::String& name, std::unique_ptr<juce::Component>, juce::Rectangle<float>, bool later = false);
     void knob (const juce::String& id, float cx, float cy, float ring, bool later = false);
     void segs (const juce::String& id, juce::StringArray labels, juce::Rectangle<float>, KkSegments::Kind, float rowH = 15.0f);
-    void menu (const juce::String& id, juce::Rectangle<float>, const juce::StringArray& shorter = {});
+    void menu (const juce::String& id, juce::Rectangle<float>, const juce::StringArray& shorter = {}, bool later = false);
     void button (const juce::String& id, float cx, float cy, bool latching);
     KkPush& push (const juce::String& name, const juce::String& label, juce::Rectangle<float>, std::function<void()>, bool later = false);
     void value (const juce::String& id, float cx, float y, float width, std::function<juce::String()> text);
     void buildDeck (int deck);
     void updateDimming();
+    void updateLamps();
     juce::RangedAudioParameter& param (const juce::String& id) const;
     float raw (const juce::String& id) const;
     void chooseLoop (int deck);
@@ -116,10 +158,12 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
     KiokuitoPanel& getPanel() { return panel; }
+    KkOldLoops& getOldLoops() { return oldLoops; }
 
 private:
     void applyZoom (int zoomIndex);
     KiokuitoAudioProcessor& proc;
     KiokuitoPanel panel;
+    KkOldLoops oldLoops;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (KiokuitoAudioProcessorEditor)
 };

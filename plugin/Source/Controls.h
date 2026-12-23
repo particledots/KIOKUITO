@@ -57,10 +57,14 @@ public:
     void press();               // what the mouse does (also used by the check program)
     void release();
     bool isDown() const { return on; }
+    // Rec shows what the deck does rather than how the switch stands: 0 dark, 1 lit, -1 as the switch.
+    void showLamp (int s) { if (s != lampState) { lampState = s; repaint(); } }
+    bool lampLit() const { return lampState < 0 ? on : lampState > 0; }
 private:
     juce::RangedAudioParameter& param;
     const bool latch;
     bool on = false, held = false;
+    int lampState = -1;
     juce::ParameterAttachment attachment;
 };
 
@@ -73,6 +77,7 @@ public:
     void mouseDown (const juce::MouseEvent&) override { down = isEnabled(); repaint(); }
     void mouseUp (const juce::MouseEvent& e) override { const bool was = down; down = false; repaint(); if (was && getLocalBounds().contains (e.getPosition())) click(); }
     void click() { if (isEnabled() && onClick) onClick(); }
+    void setWords (const juce::String& s) { if (s != words) { words = s; repaint(); } }
     bool labelFits() const;
     std::function<void()> onClick;
 private:

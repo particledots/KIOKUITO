@@ -5,6 +5,9 @@
 //     is written to a new file in "Project loops"; if it is in a file already, the link simply names that file.
 //   - No file is ever written over, and none is ever deleted here. The copy a project used before stays where it is
 //     (Logic does not say whether it really saved, and another version of the project may still need it).
+//   - The Old loops list shows the files in "Project loops" that no open KIOKUITO uses: those this project (or another open
+//     one) has replaced by a newer copy, and the rest, which may belong to other projects. Only the files the user picks
+//     there are moved to the computer's Trash; if there is no Trash for that drive, nothing happens to them.
 //   - Each file carries its own number, so a file that was moved or renamed inside the loop folder is found again.
 //   - All reading and writing happens on a helper thread. Closing the plugin waits for writing to finish.
 
@@ -18,8 +21,10 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace kiokuito
 {
@@ -60,6 +65,23 @@ namespace kiokuito
         ProjectLink forProject (int deck);
         void fromProject (int deck, const ProjectLink&);
 
+        // The copies this project no longer uses (kept with the project, so they are known when it is opened again).
+        std::vector<uint64_t> replacedIds() const;
+        void addReplaced (const std::vector<uint64_t>&);
+
+        // ---- the Old loops list ----
+        struct OldLoop
+        {
+            uint64_t id = 0;
+            std::string path, name;
+            uint64_t bytes = 0;
+            bool replaced = false;                        // by a newer copy; otherwise it may belong to another project
+        };
+        void lookForOldLoops();                           // on the helper thread; the number goes up when the list is ready
+        std::vector<OldLoop> oldLoops (int* number = nullptr) const;
+        void trash (std::vector<OldLoop>);                // moves them to the Trash, then looks again
+        std::function<bool (const std::string&)> toTrash; // how that is done here (set by the plugin; false = could not)
+
         void tick();                                      // a few times a second
         void waitForWrites();                             // until everything asked for so far is done
         bool projectLoading() const                       // loops of the project are still being read
@@ -79,6 +101,12 @@ namespace kiokuito
         bool store (std::string& path, const Shot&, uint64_t id, std::string& why);
         std::string find (const Link&, bool search) const;
         void restoreNow (int deck, ProjectLink, unsigned turn, bool search);
+        ProjectLink makeLink (int deck);
+        void handed (const Link&);                        // the project has had this file (m is held)
+        void addInUse (std::set<uint64_t>&) const;
+        void forget (const std::set<uint64_t>&);
+        static std::set<uint64_t> inUseAnywhere (std::set<uint64_t>* replaced = nullptr);
+        void listOldLoops();
         bool alreadyThere (int deck, uint64_t id) const;
         static uint64_t newId();
 
@@ -88,6 +116,10 @@ namespace kiokuito
         int textNumber = 0;
         std::map<uint64_t, Record> records;               // by version stamp
         Link lastDone[2];
+        ProjectLink given[2];                             // what the project's data names now
+        std::vector<uint64_t> had;                        // every copy the project's data has named, oldest first
+        std::vector<OldLoop> old;
+        int oldNumber = 0;
         ProjectLink pending[2], missing[2];
         std::atomic<int> loadsWaiting { 0 };
         unsigned turn[2] { 0, 0 };                        // goes up with every load, so an older one still on its way is dropped

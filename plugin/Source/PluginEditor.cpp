@@ -19,7 +19,10 @@ namespace
     constexpr float kReelX = 112.0f, kReelY = kTopY + 118.0f, kRightX = 222.0f;
     constexpr float kFlowY[3] = { 94.0f, 198.0f, 464.0f };   // the lines: input, feed, output
 
-    // The modes' rows: label, control, milestone
+    // Controls up to this milestone work; later ones are dimmed.
+    constexpr int kBuilt = 2;
+
+    // The modes' rows: label, control
     struct Mode { const char* label; DeckControl id; };
     constexpr Mode kLeft[5]  = { { "MONITOR", dMonitor }, { "RECORD", dRecMode }, { "PLAY", dPlayMode }, { "HEADS", dHeads }, { "QUANTISE", dQuant } };
     constexpr Mode kRight[5] = { { "REC SYNC", dRecSync }, { "RETRIG EVERY", dRetrigEvery }, { "CLOCK", dClockDiv }, { "CLOCK TO", dClockTo }, { "NOTES", dNotes } };
@@ -99,11 +102,17 @@ void KkReel::tick()
     length = total > 0.0 && ! first ? (float) (v.lengthSeconds.load() / total) : 1.0f;
     head   = total > 0.0 && ! first ? (float) (v.headSeconds.load() / total) : 0.0f;
     const float speed = first ? std::fabs (v.speed.load()) : v.speed.load();
-    direction = state == View::Empty || std::fabs (speed) < 0.001f ? 0 : speed > 0.0f ? 1 : -1;
+    direction = state == View::Empty || state == View::Resting || std::fabs (speed) < 0.001f ? 0 : speed > 0.0f ? 1 : -1;
     turn = (float) std::fmod (v.turned.load() * 0.5, 1.0);                    // half a turn a second at original speed
     juce::String now;
     now << state << " " << juce::String (start, 4) << " " << juce::String (length, 4) << " " << juce::String (head, 4) << " "
         << juce::String (turn, 3) << " " << direction;
+    others = first || total <= 0.0 ? 0 : juce::jlimit (0, kiokuito::kMostHeads - 1, v.heads.load() - 1);
+    for (int i = 0; i < others; ++i)
+    {
+        older[(size_t) i] = (float) (v.headAt[i + 1].load() / total);
+        now << " " << juce::String (older[(size_t) i], 4);
+    }
     bool changed = now != shown;
     for (size_t i = 0; i < bars.size(); ++i)
     {
@@ -154,7 +163,9 @@ void KkReel::paint (juce::Graphics& g)
         g.setColour (gold());
         line (onCircle (c, c, R - 1.0f, start), onCircle (c, c, R + 10.0f * k, start), 1.2f);
         if (! full) line (onCircle (c, c, R - 1.0f, start + length), onCircle (c, c, R + 10.0f * k, start + length), 1.2f);
-        // The play head
+        // The older playheads, thinner; then the newest, the one that records
+        g.setColour (lamp().withAlpha (0.75f));
+        for (int i = 0; i < others; ++i) line (onCircle (c, c, R - 19.0f * k, older[(size_t) i]), onCircle (c, c, R + 1.0f * k, older[(size_t) i]), 1.1f);
         const auto tip = onCircle (c, c, R + 3.0f * k, head);
         g.setColour (lamp());
         line (onCircle (c, c, R - 19.0f * k, head), tip, 1.8f);
@@ -246,6 +257,184 @@ void KkReel::mouseDrag (const juce::MouseEvent& e)
 
 void KkReel::mouseUp (const juce::MouseEvent&) { holding = false; sendDrag (false, 0.0f); }
 
+// ================================================================================================ old loops
+
+KkOldLoops::KkOldLoops (KiokuitoAudioProcessor& p) : proc (p)
+{
+    setName ("oldLoopsList");
+    setOpaque (true);
+    setBounds (place());
+    all.setBounds (24, 480, 176, 22);
+    trash.setBounds (212, 480, 270, 22);
+    closer.setBounds (516, 480, 80, 22);
+    up.setBounds (536, 446, 60, 18);
+    down.setBounds (468, 446, 60, 18);
+    for (auto* b : { &all, &trash, &closer, &up, &down }) addAndMakeVisible (*b);
+    closer.onClick = [this] { close(); };
+    up.onClick = [this] { scroll (-kRows + 2); };
+    down.onClick = [this] { scroll (kRows - 2); };
+    all.onClick = [this]
+    {
+        for (const auto& o : loops) if (o.replaced) chosen.insert (o.id);
+        asking = false;
+        refreshButtons();
+    };
+    trash.onClick = [this]
+    {
+        if (! asking) { asking = true; refreshButtons(); return; }
+        std::vector<kiokuito::LoopLibrary::OldLoop> gone;
+        for (const auto& o : loops) if (chosen.count (o.id) != 0) gone.push_back (o);
+        chosen.clear();
+        asking = false;
+        proc.getLibrary().trash (std::move (gone));
+        refreshButtons();
+    };
+}
+
+void KkOldLoops::open()
+{
+    chosen.clear();
+    loops.clear();
+    rows.clear();
+    first = 0;
+    asking = false;
+    looking = true;
+    proc.getLibrary().oldLoops (&number);
+    proc.getLibrary().lookForOldLoops();
+    refreshButtons();
+    setVisible (true);
+    toFront (false);
+}
+
+void KkOldLoops::close() { asking = false; setVisible (false); }
+
+void KkOldLoops::tick()
+{
+    if (! isVisible()) return;
+    int now = 0;
+    auto list = proc.getLibrary().oldLoops (&now);
+    if (now == number) return;
+    number = now;
+    looking = false;
+    loops = std::move (list);
+    rows.clear();
+    std::set<uint64_t> still;
+    for (const bool replaced : { true, false })
+    {
+        bool any = false;
+        for (int i = 0; i < (int) loops.size(); ++i)
+        {
+            const auto& o = loops[(size_t) i];
+            if (o.replaced != replaced) continue;
+            if (! any) rows.push_back ({ -1, replaced ? "REPLACED BY A NEWER COPY" : "MAY BELONG TO OTHER PROJECTS" });
+            any = true;
+            rows.push_back ({ i, {} });
+            if (chosen.count (o.id) != 0) still.insert (o.id);
+        }
+    }
+    chosen = still;
+    asking = false;
+    scroll (0);
+    refreshButtons();
+}
+
+void KkOldLoops::scroll (int by)
+{
+    first = juce::jlimit (0, juce::jmax (0, (int) rows.size() - kRows), first + by);
+    repaint();
+}
+
+void KkOldLoops::refreshButtons()
+{
+    const bool some = ! chosen.empty(), many = (int) rows.size() > kRows;
+    bool replaced = false;
+    for (const auto& o : loops) replaced = replaced || o.replaced;
+    trash.setWords (asking ? "REALLY? CLICK AGAIN: " + juce::String (chosenCount()) + (chosenCount() == 1 ? " LOOP" : " LOOPS") : juce::String ("MOVE TO TRASH"));
+    for (auto [b, on] : { std::pair<KkPush*, bool> { &trash, some }, { &all, replaced }, { &up, many }, { &down, many } })
+    {
+        b->setEnabled (on);
+        setDim (*b, ! on);
+    }
+    repaint();
+}
+
+int KkOldLoops::chosenCount() const { return (int) chosen.size(); }
+
+juce::String KkOldLoops::sizeWords (bool onlyChosen) const
+{
+    double mb = 0.0;
+    int n = 0;
+    for (const auto& o : loops) if (! onlyChosen || chosen.count (o.id) != 0) { mb += (double) o.bytes / 1.0e6; ++n; }
+    return juce::String (n) + (n == 1 ? " loop, " : " loops, ") + (mb < 1000.0 ? (mb < 10.0 ? juce::String (mb, 1) : juce::String (juce::roundToInt (mb))) + " MB" : juce::String (mb / 1000.0, 1) + " GB");
+}
+
+// "2026-12-23 09.00.00 A 0123456789abcdef.wav" as "2026-12-23  09:00   deck A"
+static juce::String oldLoopWords (const juce::String& name)
+{
+    const auto t = juce::StringArray::fromTokens (name, " ", {});
+    if (t.size() < 4 || t[0].length() != 10 || t[1].length() != 8) return name;
+    return t[0] + "   " + t[1].substring (0, 5).replaceCharacter ('.', ':') + "   deck " + t[2];
+}
+
+juce::StringArray KkOldLoops::shownRows() const
+{
+    juce::StringArray s;
+    for (int i = first; i < juce::jmin (first + kRows, (int) rows.size()); ++i)
+        s.add (rows[(size_t) i].loop < 0 ? rows[(size_t) i].title : oldLoopWords (juce::String::fromUTF8 (loops[(size_t) rows[(size_t) i].loop].name.c_str())));
+    return s;
+}
+
+juce::Point<int> KkOldLoops::rowCentre (int row) const { return { 200, (int) (kTop + kRowHeight * ((float) row + 0.5f)) }; }
+
+void KkOldLoops::mouseDown (const juce::MouseEvent& e)
+{
+    const int row = (int) std::floor (((float) e.y - kTop) / kRowHeight);
+    if (row < 0 || row >= kRows || first + row >= (int) rows.size() || e.x < 24 || e.x > getWidth() - 24) return;
+    const auto& r = rows[(size_t) (first + row)];
+    if (r.loop < 0) return;
+    const auto id = loops[(size_t) r.loop].id;
+    if (chosen.erase (id) == 0) chosen.insert (id);
+    asking = false;
+    refreshButtons();
+}
+
+void KkOldLoops::mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& w)
+{
+    if (std::fabs (w.deltaY) > 0.0f) scroll (w.deltaY > 0.0f ? -1 : 1);
+}
+
+void KkOldLoops::paint (juce::Graphics& g)
+{
+    const auto b = getLocalBounds().toFloat();
+    g.fillAll (panel());
+    g.setColour (gold());
+    g.drawRoundedRectangle (b.reduced (4.5f), 10.0f, 0.9f);
+    g.drawRoundedRectangle (b.reduced (8.5f), 7.0f, 0.5f);
+    textIn (g, "OLD LOOPS", capsFont(), 0.5f * b.getWidth(), 34, goldText(), J::centred);
+    const auto f = font (11.5f);
+    textIn (g, "Loop files that no open KIOKUITO uses. Loops you saved with SAVE are not listed.", f, 26, 58, text(), J::centredLeft);
+    textIn (g, "Save the Logic project first: until then its file on disk may still need the older copies.", f, 26, 74, muted(), J::centredLeft);
+    textIn (g, "Older versions of a project, and copies made with Save As, may need them too.", f, 26, 90, muted(), J::centredLeft);
+    g.setColour (faint());
+    g.fillRect (24.0f, kTop - 3.0f, b.getWidth() - 48.0f, 0.7f);
+    g.fillRect (24.0f, kTop + kRows * kRowHeight + 1.0f, b.getWidth() - 48.0f, 0.7f);
+    if (rows.empty())
+        textIn (g, looking ? "Looking ..." : "There are none.", f, 0.5f * b.getWidth(), kTop + 90.0f, muted(), J::centred);
+    for (int i = 0; i < kRows && first + i < (int) rows.size(); ++i)
+    {
+        const auto& r = rows[(size_t) (first + i)];
+        const float y = kTop + kRowHeight * ((float) i + 0.5f);
+        if (r.loop < 0) { textIn (g, r.title, rowFont(), 26, y + 4.0f, goldText(), J::centredLeft); continue; }
+        const auto& o = loops[(size_t) r.loop];
+        const bool on = chosen.count (o.id) != 0;
+        drawLamp (g, 40.0f, y, on, on ? 3.4f : 3.0f);
+        textIn (g, fitted (oldLoopWords (juce::String::fromUTF8 (o.name.c_str())), font (12.0f), 420.0f), font (12.0f), 56, y + 4.2f, on ? text() : soft(), J::centredLeft);
+        textIn (g, juce::String ((double) o.bytes / 1.0e6, 1) + " MB", font (12.0f), b.getWidth() - 40.0f, y + 4.2f, on ? text() : soft(), J::centredRight);
+    }
+    if (! loops.empty())
+        textIn (g, sizeWords (false) + (chosen.empty() ? juce::String() : "   -   chosen: " + sizeWords (true)), f, 26, 459, muted(), J::centredLeft);
+}
+
 // ================================================================================================ panel
 
 KiokuitoPanel::KiokuitoPanel (KiokuitoAudioProcessor& p) : proc (p)
@@ -296,8 +485,8 @@ KiokuitoPanel::KiokuitoPanel (KiokuitoAudioProcessor& p) : proc (p)
     segs (maxLoop, { "3 MIN", "5 MIN" }, { 460, 355, 120, 22 }, Kind::Pill);
     segs (onPlay, { "RESTART LOOPS", "KEEP GOING" }, { 460, 527, 122, 36 }, Kind::List, 18.0f);
     push ("folder", "FOLDER", { 462, 604, 116, 20 }, [this] { chooseFolder(); });
-    push ("oldLoops", "OLD LOOPS", { 462, 664, 116, 20 }, {}, true);
-    menu (tapeType, { 724, 739, 92, 20 });
+    push ("oldLoops", "OLD LOOPS", { 462, 664, 116, 20 }, [this] { if (onOldLoops) onOldLoops(); });
+    menu (tapeType, { 724, 739, 92, 20 }, {}, true);
     // Root note is a number to Logic; here it is shown like the menus beside it
     keep (rootNote, std::make_unique<KkPush> ("C3"), { 934, 739, 76, 20 }, true);
 
@@ -356,15 +545,22 @@ void KiokuitoPanel::buildDeck (int d)
     knob (id (dLength), x + 312, 343, 28);
     knob (id (dFade), x + 382, 343, 28);
     const DeckControl sound[5] = { dInLevel, dDub, dOutLevel, dSlew, dTape };
-    for (int i = 0; i < 5; ++i) knob (id (sound[i]), x + 56.0f + 78.0f * (float) i, 473, 28, milestoneOf (sound[i]) > 1);
+    for (int i = 0; i < 5; ++i) knob (id (sound[i]), x + 56.0f + 78.0f * (float) i, 473, 28, milestoneOf (sound[i]) > kBuilt);
 
     for (int i = 0; i < 5; ++i)
     {
         const bool heads = kLeft[i].id == dHeads, notes = kRight[i].id == dNotes;
-        menu (id (kLeft[i].id), { x + 92, modeY (i), heads ? 74.0f : 108.0f, 20 }, heads ? juce::StringArray { "ONE", "FOUR", "4 FREE" } : juce::StringArray());
-        menu (id (kRight[i].id), { x + 306, modeY (i), 104, 20 }, notes ? juce::StringArray { "OFF", "PITCH", "PITCH+TRIG", "HELD" } : juce::StringArray());
+        menu (id (kLeft[i].id), { x + 92, modeY (i), heads ? 74.0f : 108.0f, 20 }, heads ? juce::StringArray { "ONE", "FOUR", "4 FREE" } : juce::StringArray(), milestoneOf (kLeft[i].id) > kBuilt);
+        menu (id (kRight[i].id), { x + 306, modeY (i), 104, 20 }, notes ? juce::StringArray { "OFF", "PITCH", "PITCH+TRIG", "HELD" } : juce::StringArray(), milestoneOf (kRight[i].id) > kBuilt);
     }
-    keep (id (dHeadOff), std::make_unique<KkPush> (juce::String::fromUTF8 ("\xe2\x80\x93")), { x + 170, modeY (3), 30, 20 }, true);
+    push (id (dHeadOff), juce::String::fromUTF8 ("\xe2\x80\x93"), { x + 170, modeY (3), 30, 20 }, [this, name = id (dHeadOff)]
+    {
+        auto& p = param (name);
+        p.beginChangeGesture();
+        p.setValueNotifyingHost (1.0f);
+        p.setValueNotifyingHost (0.0f);
+        p.endChangeGesture();
+    });
 
     // ---- live parts ----
     const auto& view = proc.getEngine().view (d);
@@ -434,6 +630,7 @@ void KiokuitoPanel::buildDeck (int d)
     value (id (dInLevel), x + 56, 534, 72, [own] { return inLevelText (own (dInLevel)); });
     value (id (dDub), x + 134, 534, 72, [own] { return percentText (own (dDub)); });
     value (id (dOutLevel), x + 212, 534, 72, [own] { return outLevelText (own (dOutLevel)); });
+    value (id (dSlew), x + 290, 534, 72, [own] { return slewText (own (dSlew)); });
 }
 
 // ------------------------------------------------------------------------------------------------ making controls
@@ -474,10 +671,9 @@ void KiokuitoPanel::segs (const juce::String& id, juce::StringArray labels, juce
     keep (id, std::make_unique<KkSegments> (param (id), std::move (labels), kind, rowH), r);
 }
 
-// Every menu on the panel belongs to a later milestone so far.
-void KiokuitoPanel::menu (const juce::String& id, juce::Rectangle<float> r, const juce::StringArray& shorter)
+void KiokuitoPanel::menu (const juce::String& id, juce::Rectangle<float> r, const juce::StringArray& shorter, bool later)
 {
-    keep (id, std::make_unique<KkMenu> (proc.getValueTreeState(), id.toRawUTF8(), id, shorter), r, true);
+    keep (id, std::make_unique<KkMenu> (proc.getValueTreeState(), id.toRawUTF8(), id, shorter), r, later);
 }
 
 void KiokuitoPanel::button (const juce::String& id, float cx, float cy, bool latching)
@@ -560,13 +756,18 @@ juce::String KiokuitoPanel::statusWords (int d) const
 
 juce::String KiokuitoPanel::detailWords (int d) const
 {
-    const int state = proc.getEngine().view (d).state.load();
+    const int state = proc.getEngine().view (d).state.load(), waiting = proc.getEngine().view (d).waiting.load();
+    if (waiting == View::Armed)         return "armed: REC records, ERASE disarms";
+    if (waiting == View::ForLine)       return "waiting: records from the next line";
+    if (waiting == View::ForPlay)       return "waiting: records when Logic plays";
+    if (waiting == View::ForLineToStop) return "recording: stops on the next line";
     if (state == View::RecordingFirst) return "recording: first loop";
     if (state == View::Overdubbing)    return "recording: overdub";
     if (state == View::Replacing)      return "recording: replace";
     const auto s = proc.getLibrary().status (d);
     if (s.what == LoopStatus::Loading || s.what == LoopStatus::Missing || s.what == LoopStatus::Saving) return juce::String::fromUTF8 (s.name.c_str());
-    if (state == View::Paused)         return "paused: Play or RETRIG starts it";
+    if (state == View::Paused)         return proc.readParams().deck[proc.readParams().link ? 0 : d].playMode == kiokuito::OneShot ? "one-shot: RETRIG plays it" : "paused: Play or RETRIG starts it";
+    if (state == View::Resting)        return "one-shot: RETRIG plays it";
     if (s.what == LoopStatus::Saved)   return s.withProject ? juce::String ("kept with this project") : juce::String::fromUTF8 (s.name.c_str()).upToLastOccurrenceOf (".", false, false);
     if (s.what == LoopStatus::NotSaved) return "kept when you save the project";
     return "press REC to record a loop";
@@ -580,7 +781,10 @@ juce::String KiokuitoPanel::messageWords() const
     {
         const auto& k = P.deck[P.link ? 0 : d];
         const juce::String deck = d == 0 ? "Deck A" : "Deck B";
-        if (! k.rec || recTicks < 10) continue;
+        const int state = proc.getEngine().view (d).state.load(), waiting = proc.getEngine().view (d).waiting.load();
+        const bool recording = state == View::RecordingFirst || state == View::Overdubbing || state == View::Replacing;
+        const bool wanted = k.monitor == kiokuito::MonitorArmed ? recording || (k.rec && ! proc.getEngine().audioRunning()) : k.rec;
+        if (! wanted || recTicks < 10 || waiting == View::ForPlay || waiting == View::ForLine) continue;
         if (! proc.getEngine().audioRunning()) return deck + " is waiting for sound: press Play in Logic.";
         if (kiokuito::speedFromKnob (k.speed, k.snap) == 0.0f) return deck + ": Speed is stopped, so the tape stands still and nothing is recorded.";
     }
@@ -591,10 +795,29 @@ juce::String KiokuitoPanel::messageWords() const
 void KiokuitoPanel::updateDimming()
 {
     const bool linked = raw (KkParams::link) > 0.5f, open = proc.bothDecksEmpty();
-    for (int c = 0; c < kDeckControls; ++c)
-        if (milestoneOf ((DeckControl) c) == 1)
-            if (auto* k = findControl (deckId (1, (DeckControl) c))) setDim (*k, linked);
+    for (int d = 0; d < 2; ++d)
+        for (int c = 0; c < kDeckControls; ++c)
+            if (milestoneOf ((DeckControl) c) <= kBuilt)
+                if (auto* k = findControl (deckId (d, (DeckControl) c)))
+                    setDim (*k, (d == 1 && linked) || (c == dHeadOff && juce::roundToInt (raw (deckId (d, dHeads))) == kiokuito::OneHead));
     if (auto* m = findControl (maxLoop)) { m->setEnabled (open); setDim (*m, ! open); }
+}
+
+// REC's lamp blinks while the deck is armed or waits for its line; with "When armed" it is lit only while recording.
+void KiokuitoPanel::updateLamps()
+{
+    for (int d = 0; d < 2; ++d)
+    {
+        auto* rec = dynamic_cast<KkButton*> (findControl (deckId (d, dRec)));
+        if (rec == nullptr) continue;
+        const auto& v = proc.getEngine().view (d);
+        const int waiting = v.waiting.load(), state = v.state.load();
+        const bool arming = juce::roundToInt (raw (deckId (raw (KkParams::link) > 0.5f ? 0 : d, dMonitor))) == kiokuito::MonitorArmed;
+        int show = -1;
+        if (waiting == View::Armed || waiting == View::ForLine || waiting == View::ForPlay) show = (ticks / 8) % 2;
+        else if (arming && proc.getEngine().audioRunning()) show = state == View::RecordingFirst || state == View::Overdubbing || state == View::Replacing ? 1 : 0;
+        rec->showLamp (show);
+    }
 }
 
 void KiokuitoPanel::timerCallback()
@@ -612,6 +835,8 @@ void KiokuitoPanel::timerCallback()
     const auto P = proc.readParams();
     recTicks = P.deck[0].rec || P.deck[1].rec ? recTicks + 1 : 0;
     updateDimming();
+    updateLamps();
+    if (onTick) onTick();
     for (auto* r : reels) r->tick();
 
     tickAreas.clearQuick();
@@ -684,17 +909,15 @@ void KiokuitoPanel::paintArt (juce::Graphics& g)
 
         frame (g, x, kSoundY, kDeckW, kRowH, "SOUND");
         const char* sound[5] = { "INPUT", "DUB LEVEL", "OUTPUT", "SLEW", "TAPE" };
-        for (int i = 0; i < 5; ++i) knobLabel (g, sound[i], x + 56.0f + 78.0f * (float) i, 473, 28, i > 2);
-        textIn (g, "off", valueFont(), x + 290, 534, muted().withMultipliedAlpha (dimAlpha), J::centred);
+        for (int i = 0; i < 5; ++i) knobLabel (g, sound[i], x + 56.0f + 78.0f * (float) i, 473, 28, i > 3);
         textIn (g, "0%", valueFont(), x + 368, 534, muted().withMultipliedAlpha (dimAlpha), J::centred);
-        milestone (g, "M2", x + 319, 452);
         milestone (g, "M3", x + 397, 452);
 
-        frame (g, x, kModesY, kDeckW, kModesH, juce::String::fromUTF8 ("MODES  \xc2\xb7  M2"));
+        frame (g, x, kModesY, kDeckW, kModesH, "MODES");
         for (int i = 0; i < 5; ++i)
         {
-            textIn (g, kLeft[i].label, smallFont(), x + 16, modeY (i) + 14.0f, dim, J::centredLeft);
-            textIn (g, kRight[i].label, smallFont(), x + 212, modeY (i) + 14.0f, dim, J::centredLeft);
+            textIn (g, kLeft[i].label, smallFont(), x + 16, modeY (i) + 14.0f, text(), J::centredLeft);
+            textIn (g, kRight[i].label, smallFont(), x + 212, modeY (i) + 14.0f, milestoneOf (kRight[i].id) > kBuilt ? dim : text(), J::centredLeft);
         }
         milestone (g, "M3", x + 288, modeY (4) + 14.0f);
     }
@@ -716,7 +939,6 @@ void KiokuitoPanel::paintArt (juce::Graphics& g)
     knobLabel (g, "B > A", 554, 185, 25);
     textIn (g, "B FOLLOWS", buttonFont(), 496, 294, text(), J::centredLeft);
     textIn (g, "DECK A", buttonFont(), 496, 307, text(), J::centredLeft);
-    milestone (g, "M2", kMidC, 699, J::centred);
 
     // The flow lines: track into the decks, deck to deck, decks to the output
     for (float y : kFlowY)
@@ -738,12 +960,16 @@ void KiokuitoPanel::paintArt (juce::Graphics& g)
 // ================================================================================================ editor
 
 KiokuitoAudioProcessorEditor::KiokuitoAudioProcessorEditor (KiokuitoAudioProcessor& p)
-    : juce::AudioProcessorEditor (p), proc (p), panel (p)
+    : juce::AudioProcessorEditor (p), proc (p), panel (p), oldLoops (p)
 {
     addAndMakeVisible (panel);
     panel.setBounds (0, 0, panelW, panelH);
     panel.attachPopups (this);
     panel.onZoomChosen = [this] (int z) { applyZoom (z); };
+    addChildComponent (oldLoops);
+    oldLoops.setLookAndFeel (&panel.getLookAndFeel());
+    panel.onOldLoops = [this] { oldLoops.open(); };
+    panel.onTick = [this] { oldLoops.tick(); };
     setResizable (false, false);
     applyZoom (proc.getZoom());
 }
@@ -761,4 +987,5 @@ void KiokuitoAudioProcessorEditor::resized()
 {
     const float s = (float) getWidth() / (float) panelW;
     panel.setTransform (juce::AffineTransform::scale (s));
+    oldLoops.setTransform (juce::AffineTransform::scale (s));
 }

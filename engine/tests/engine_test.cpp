@@ -30,6 +30,8 @@ struct Rig
     int block;
     long clock = 0;
     std::vector<float> inL, inR, outL, outR;           // everything heard so far
+    double tempo = 0.0, bar = 4.0;                     // with a tempo: Logic plays a song, and this is where it is
+    double quarters = 0.0;
 
     explicit Rig (double rate = 48000.0, int b = 64) : sr (rate), block (b) { e.prepare (sr); }
     void run (long samples, const Signal& left = {}, const Signal& right = {})
@@ -44,6 +46,12 @@ struct Rig
                 ir[(size_t) i] = right ? right (clock + i) : il[(size_t) i];
             }
             e.setParams (p);
+            if (tempo > 0.0)
+            {
+                t.known = t.musical = true;
+                t.quarters = quarters; t.perMinute = tempo; t.barLength = bar; t.barStart = std::floor (quarters / bar + 1.0e-9) * bar;
+                if (t.playing) quarters += n * tempo / 60.0 / sr;
+            }
             e.process (il.data(), ir.data(), ol.data(), orr.data(), n, t);
             inL.insert (inL.end(), il.begin(), il.begin() + n);
             inR.insert (inR.end(), ir.begin(), ir.begin() + n);
@@ -641,7 +649,7 @@ static void testMayhem (int seconds)
     for (double sr : { 44100.0, 48000.0, 96000.0 })
     {
         Engine e; e.prepare (sr);
-        Params p; Transport t { true, true };
+        Params p; Transport t; t.known = t.playing = t.musical = true; t.perMinute = 133.0;
         std::vector<float> a (4096), b (4096), c (4096), d (4096);
         std::shared_ptr<Shot> kept;
         const long total = (long) (sr * seconds);
@@ -661,6 +669,16 @@ static void testMayhem (int seconds)
                 if (u() < 0.05f) k.inLevel = u();
                 if (u() < 0.05f) k.dub = u();
                 if (u() < 0.05f) k.outLevel = u();
+                if (u() < 0.02f) k.slew = u() < 0.5f ? 0.0f : u();
+                if (u() < 0.01f) k.monitor = (int) (u() * 2.99f);
+                if (u() < 0.01f) k.recMode = (int) (u() * 1.99f);
+                if (u() < 0.01f) k.playMode = (int) (u() * 1.99f);
+                if (u() < 0.02f) k.heads = (int) (u() * 2.99f);
+                if (u() < 0.02f) k.quant = (int) (u() * 10.99f);
+                if (u() < 0.02f) k.recSync = (int) (u() * 8.99f);
+                if (u() < 0.02f) k.retrigEvery = (int) (u() * 8.99f);
+                if (u() < 0.02f) k.clocks = 1 + (int) (u() * 63.0f);
+                if (u() < 0.02f) k.clockTo = (int) (u() * 2.99f);
             }
             if (u() < 0.05f) p.auxIn = 2.0f * u() - 1.0f;
             if (u() < 0.05f) p.auxOut = 2.0f * u() - 1.0f;
@@ -672,7 +690,8 @@ static void testMayhem (int seconds)
             if (u() < 0.02f) t.playing = ! t.playing;
             for (int k = 0; k < 2; ++k)
             {
-                if (u() < 0.02f) e.press (k, BtnRetrig);
+                if (u() < 0.05f) e.press (k, BtnRetrig);
+                if (u() < 0.02f) e.press (k, BtnHeadOff);
                 if (u() < 0.008f) e.press (k, BtnErase);
                 if (u() < 0.02f) e.press (k, BtnUndo);
                 if (u() < 0.03f) e.drag (k, u() < 0.5f, 8.0f * (u() - 0.5f));
@@ -689,10 +708,451 @@ static void testMayhem (int seconds)
                 top = std::max (top, std::max (std::fabs (c[(size_t) i]), std::fabs (d[(size_t) i])));
             }
             done += n; samples += n;
+            if (t.playing) t.quarters += n * t.perMinute / 60.0 / sr;
+            t.barStart = std::floor (t.quarters / t.barLength) * t.barLength;
+            if (u() < 0.01f) t.quarters = 40.0 * u();
+            if (u() < 0.005f) t.perMinute = 40.0 + 200.0 * u();
         }
     }
     CHECK (top < 8.0f, "random everything: peak %g", top);
     std::printf ("random everything: %ld million samples, peak %.2f, all finite\n", samples / 1000000, top);
+}
+
+// ------------------------------------------------------------------------------------------------ milestone 2
+
+static double difference (const std::vector<float>& a, long from, const std::vector<float>& b, long at, long n)
+{
+    double e = 0;
+    for (long i = 0; i < n; ++i) e = std::max (e, (double) std::fabs (a[(size_t) (from + i)] - b[(size_t) (at + i)]));
+    return e;
+}
+
+static void testMonitor()
+{
+    // Off closes the track's way through that deck; what is recorded is not touched by it
+    auto level_ = [] (int a, int b, float auxIn) { Rig r; r.p.deck[0].monitor = a; r.p.deck[1].monitor = b; r.p.auxIn = auxIn; r.run (4800, noise (40)); const long f = r.now(); r.run (9600, noise (40)); return rms (r.outL, f, r.now()) / rms (r.inL, f, r.now()); };
+    CHECK (std::fabs (level_ (MonitorOff, MonitorOn, 0.0f) - 1.0) < 1e-6, "one deck's Monitor off: the track is still heard, at its own level, through the other");
+    CHECK (level_ (MonitorOff, MonitorOff, 0.0f) == 0.0 && level_ (MonitorOff, MonitorOn, -1.0f) == 0.0, "both off, or the Input fader all the way to the closed deck: silent");
+    CHECK (level_ (MonitorArmed, MonitorArmed, 0.0f) == 0.0, "When armed, not armed: silent");
+    {
+        Rig r; r.p.deck[0].monitor = r.p.deck[1].monitor = MonitorOff;
+        r.record (0, 24000, noise (41), {}, false); r.run (24000); const long a = r.now(); r.run (24000);
+        CHECK (difference (r.outL, a + 600, r.inL, 600, 23000) == 0.0, "recording works with Monitor off");
+    }
+    // When armed: first press arms, second records, third stops and plays. Every change of the switch is a press.
+    Rig r;
+    r.p.link = true;                                          // (so that nothing comes through deck B)
+    r.p.auxOut = -1.0f;
+    auto& rec = r.p.deck[0].rec;
+    r.p.deck[0].monitor = MonitorArmed;
+    r.run (4800, noise (42));
+    auto heard = [&r] { const long a = r.now(); r.run (4800, noise (42)); return rms (r.outL, a + 2400, r.now()); };
+    rec = true; r.run (4800, noise (42));
+    CHECK (r.e.view (0).waiting == DeckView::Armed && r.e.view (0).state == DeckView::Empty && heard() > 0.2, "first press: armed, the input is let through, nothing is recorded");
+    r.press (0, BtnErase); r.run (4800, noise (42));
+    CHECK (r.e.view (0).waiting == DeckView::Nothing && heard() < 1e-6 && r.e.takeRecordStopped (0), "Erase disarms and asks for the switch to go off");
+    rec = false; r.run (4800, noise (42));
+    CHECK (r.e.view (0).waiting == DeckView::Nothing, "the switch going off by itself is not a press");
+    rec = true; r.run (4800, noise (42)); rec = false; const long from = r.now(); r.run (24000, noise (42));
+    CHECK (r.e.view (0).state == DeckView::RecordingFirst && heard() > 0.2, "second press: recording, the input still through");
+    r.run (19200, noise (42)); rec = true; const long to = r.now(); r.run (64, noise (42));
+    CHECK (r.e.view (0).state == DeckView::Playing && std::llround (r.e.view (0).loopSeconds * 48000.0) == to - from, "third press: the loop is as long as the recording");
+    CHECK (r.e.takeRecordStopped (0), "and the switch is asked to go off"); rec = false;
+    r.run (3 * (to - from) - 64, noise (43));
+    CHECK (difference (r.outL, to + (to - from) + 600, r.inL, from + 600, to - from - 600) < 1e-6 && r.e.view (0).waiting == DeckView::Nothing, "the input is closed again: only the loop is heard");
+    const auto stamp = r.e.view (0).stamp.load();
+    rec = true; r.run (4800); r.press (0, BtnErase); r.run (4800);
+    CHECK (r.e.view (0).state == DeckView::Playing && r.e.view (0).stamp == stamp && r.e.view (0).waiting == DeckView::Nothing, "armed over a loop: Erase disarms and the loop stays");
+    r.e.takeRecordStopped (0); rec = false; r.run (640);
+    r.press (0, BtnErase); r.run (4800);
+    CHECK (r.e.view (0).state == DeckView::Empty, "not armed: Erase erases");
+    // A project opened while a deck is armed does not start a recording
+    rec = true; r.run (640); r.e.settleSwitches(); rec = false; r.run (4800, noise (42));
+    CHECK (r.e.view (0).state == DeckView::Empty && r.e.view (0).waiting == DeckView::Nothing, "a switch set by a project is not a press");
+    // Leaving the mode while armed disarms
+    rec = true; r.run (640); r.p.deck[0].monitor = MonitorOn; r.run (640);
+    CHECK (r.e.view (0).waiting == DeckView::Nothing && r.e.view (0).state == DeckView::Empty && r.e.takeRecordStopped (0), "Monitor turned to On while armed: disarmed");
+}
+
+static void testOneShotRecord()
+{
+    // The first loop as always; after that a recording starts where the head is and stops by itself after one pass
+    const long L = 48000;
+    for (float length : { 1.0f, 0.7f })
+        for (float speed : { 0.5f, -0.5f, 0.75f })
+        {
+            Rig r;
+            r.record (0, L, {}, {}, true);
+            auto& d = r.p.deck[0];
+            d.recMode = OneShot; d.dub = 1.0f; d.speed = speed; d.length = length; d.start = length < 1.0f ? 0.2f : 0.0f;
+            r.run (7777);
+            const double part = r.e.view (0).lengthSeconds * 48000.0, x = std::fabs (speedFromKnob (speed, 0));
+            const auto place = r.e.view (0).headSeconds.load();
+            d.rec = true;
+            long took = 0;
+            const float dc = 0.25f;
+            while (! r.e.takeRecordStopped (0) && took < 200000) { r.run (64, [=] (long) { return dc; }); took += 64; }
+            d.rec = false;
+            r.run (4800, [=] (long) { return dc; });
+            CHECK (std::fabs ((double) took - part / x) < 70.0, "one pass of %g frames at %gx takes %ld samples", part, x, took);
+            CHECK (r.e.view (0).state == DeckView::Playing, "and then it plays");
+            // Every place of the playing part was recorded once: not twice, not left out (its own fades overlap to exactly one)
+            auto s = r.e.snapshot (0);
+            const long a = std::lround (r.e.view (0).startSeconds * 48000.0);
+            double lo = 9, hi = -9;
+            for (long i = 40; i < (long) part - 40; ++i) { const double v = s->get (0, (a + i) % L); lo = std::min (lo, v); hi = std::max (hi, v); }
+            CHECK (lo > 0.235 && hi < 0.265, "speed %g length %g from %.3f s: recorded once everywhere (%.3f to %.3f)", speed, length, place, lo, hi);
+        }
+    Rig r;
+    r.record (0, L, {}, {}, true); r.p.deck[0].recMode = OneShot;
+    r.p.deck[0].rec = true; r.run (9600, noise (44)); r.p.deck[0].rec = false; r.run (640);
+    CHECK (r.e.view (0).state == DeckView::Playing && ! r.e.takeRecordStopped (0), "switched off before the end: it stops at once");
+    // With "When armed" the way in closes when the pass is over
+    Rig q; q.p.link = true; auto& k = q.p.deck[0];
+    q.record (0, L, {}, {}, true); k.recMode = OneShot; k.monitor = MonitorArmed;
+    q.run (640); k.rec = true; q.run (640); k.rec = false; q.run (L + 2000, noise (45));
+    CHECK (q.e.view (0).state == DeckView::Playing && q.e.view (0).waiting == DeckView::Nothing, "armed, recorded once round, stopped by itself");
+    k.rec = true; q.run (640);
+    CHECK (q.e.view (0).waiting == DeckView::Armed, "the next press arms again");
+}
+
+static void testOneShotPlay()
+{
+    const long L = 30000;
+    Rig r;
+    r.p.deck[0].playMode = OneShot;
+    r.record (0, L, sine (300.0, 48000.0), {}, false);
+    const long a = r.now(); r.run (4 * L);
+    CHECK (rms (r.outL, a + 600, a + L - 600) > 0.3 && rms (r.outL, a + L + 600, r.now()) == 0.0, "a new recording plays once, then it is silent");
+    CHECK (r.e.view (0).state == DeckView::Resting, "waiting for Retrigger");
+    float worst = 0.0f;
+    for (float speed : { 0.5f, -0.5f, 0.75f, -0.3f, 1.0f })
+        for (float length : { 1.0f, 0.75f })
+            for (float fade : { 10.0f, 120.0f })
+            {
+                auto& d = r.p.deck[0]; d.speed = speed; d.length = length; d.start = length < 1.0f ? 0.4f : 0.0f; d.fadeMs = fade;
+                r.run (4800); r.press (0, BtnRetrig);
+                const long b = r.now(); r.run (200000);
+                const double x = std::fabs (speedFromKnob (speed, 0)), part = r.e.view (0).lengthSeconds * 48000.0 / x;
+                long last = b; for (long i = b; i < r.now(); ++i) if (std::fabs (r.at (i)) > 1e-4f) last = i;
+                CHECK (std::fabs ((double) (last - b) - part) < fade * 48.0 + 200.0 && rms (r.outL, b, b + (long) part) > 0.25, "speed %g length %g fade %g: sounds for %ld samples, the part is %.0f", speed, length, fade, last - b, part);
+                const double w = kTau * 300.0 * std::max (1.0, x) / 48000.0;
+                const float ratio = sharpest (r.outL, b, r.now()) / (float) (0.5 * w * w + 0.0005);
+                worst = std::max (worst, ratio);
+                CHECK (ratio < 20.0f, "speed %g length %g fade %g: no click at either end (%g)", speed, length, fade, ratio);
+            }
+    std::printf ("one-shot: 20 settings, sharpest point %.1f times the tone's own\n", worst);
+    // Logic's Play alone starts nothing; Looping turned on again does
+    Rig q; q.t.known = q.t.playing = true; q.record (0, L, sine (300.0, 48000.0), {}, false); q.p.deck[0].playMode = OneShot; q.run (3 * L);
+    q.t.playing = false; q.run (4800); q.t.playing = true; const long c = q.now(); q.run (2 * L);
+    CHECK (peak (q.outL, c, q.now()) == 0.0f, "Logic's Play leaves a one-shot loop waiting");
+    q.press (0, BtnRetrig); q.run (4800); q.t.playing = false; q.run (4800); q.t.playing = true; const long c2 = q.now(); q.run (L);
+    CHECK (peak (q.outL, c2, q.now()) == 0.0f, "also when it was stopped half way");
+    q.p.deck[0].playMode = Looping; q.run (4800);
+    CHECK (q.e.view (0).state == DeckView::Playing, "Looping: it plays again");
+    // Recording over a waiting loop starts it from Start, and afterwards it stops at the end again
+    q.p.deck[0].playMode = OneShot; q.run (3 * L); q.p.deck[0].rec = true; const long e = q.now(); q.run (12000, noise (46, 0.2f)); q.p.deck[0].rec = false; q.run (L);
+    CHECK (rms (q.outL, e + 600, e + 12000) > 0.3 && q.e.view (0).state == DeckView::Playing == false, "recording wakes it (%g), and it rests at the end", rms (q.outL, e + 600, e + 12000));
+    // Loaded: waits
+    auto shot = q.e.snapshot (0); shot->stamp = q.e.newStamp(); q.e.load (0, shot); const long f = q.now(); q.run (L); q.e.idle (q.p);
+    CHECK (peak (q.outL, f + 1000, q.now()) == 0.0f && q.e.view (0).state == DeckView::Resting, "a loaded one-shot loop waits");
+}
+
+static void testHeads()
+{
+    // Four playheads: each Retrigger adds one, the others go on exactly as they were; the sum is exact
+    const long L = 48000;
+    Rig r;
+    r.record (0, L, noise (50, 0.12f), {}, false);
+    r.p.deck[0].heads = FourHeads; r.p.deck[0].fadeMs = 1.0f;
+    r.run (L);                                                // place 0
+    std::vector<long> begun { r.now() };
+    for (int k = 0; k < 3; ++k) { r.run (6400 + 640 * k); r.press (0, BtnRetrig); begun.push_back (r.now()); }
+    r.run (6400);
+    CHECK (r.e.view (0).heads == 4, "three Retriggers: four playheads (%d)", r.e.view (0).heads.load());
+    auto expected = [&] (long i) { double v = 0; for (long b : begun) v += r.inL[(size_t) ((i - b) % L)]; return v; };
+    auto off = [&] (long a, long n) { double e = 0; for (long i = a; i < a + n; ++i) { bool join = false; for (long b : begun) if ((i - b) % L < 200) join = true; if (! join) e = std::max (e, std::fabs (r.at (i) - expected (i))); } return e; };
+    long a = r.now(); r.run (2 * L);
+    CHECK (off (a, 2 * L) < 1e-6, "they sound exactly as four copies would (off by %g)", off (a, 2 * L));
+    r.press (0, BtnRetrig); begun.push_back (r.now()); begun.erase (begun.begin()); r.run (640);
+    a = r.now(); r.run (L);
+    CHECK (r.e.view (0).heads == 4 && off (a, L) < 1e-6, "a fifth: the oldest gives way (%g)", off (a, L));
+    r.press (0, BtnHeadOff); begun.erase (begun.begin()); r.run (640); a = r.now(); r.run (L);
+    CHECK (r.e.view (0).heads == 3 && off (a, L) < 1e-6, "the minus button takes the oldest (%g)", off (a, L));
+    for (int k = 0; k < 6; ++k) { r.press (0, BtnHeadOff); r.run (640); }
+    CHECK (r.e.view (0).heads == 1, "but never the last one");
+    for (int k = 0; k < 3; ++k) { r.press (0, BtnRetrig); r.run (3000); }
+    r.p.deck[0].heads = OneHead; r.run (640);
+    CHECK (r.e.view (0).heads == 1, "One: one is left");
+    // All of them follow Speed, Start and Length
+    r.p.deck[0].heads = FourHeads; for (int k = 0; k < 3; ++k) { r.press (0, BtnRetrig); r.run (3000); }
+    r.p.deck[0].start = 0.5f; r.p.deck[0].length = 0.6f; r.run (4800);
+    bool inside = true;
+    for (int k = 0; k < 4; ++k) { const double at = r.e.view (0).headAt[k], s0 = r.e.view (0).startSeconds, e0 = s0 + r.e.view (0).lengthSeconds; if (at < s0 - 1e-9 || at > e0 + 0.011) inside = false; }
+    CHECK (inside, "all playheads keep within Start and Length");
+
+    // Overdubbing: only the newest records, the others play
+    Rig q;
+    q.record (0, L, {}, {}, true); q.p.deck[0].heads = FourHeads; q.p.deck[0].dub = 1.0f;
+    q.run (640); q.press (0, BtnRetrig); q.run (12000); q.press (0, BtnRetrig); q.run (640);
+    q.p.deck[0].rec = true; q.run (4800, sine (500.0, 48000.0, 0.3f)); q.p.deck[0].rec = false; q.run (640);
+    auto s = q.e.snapshot (0);
+    double sum = 0; long places = 0; for (long i = 0; i < L; ++i) { const double v = std::fabs (s->get (0, i)); sum += v * v; if (v > 1e-4) ++places; }
+    CHECK (places > 4600 && places < 5300 && std::fabs (std::sqrt (sum / 4800.0) - 0.212) < 0.01, "a sound recorded with several playheads is on the tape once (%ld places)", places);
+    // and the older one then plays it as an echo
+    const long c = q.now(); q.run (L);
+    CHECK (rms (q.outL, c, q.now()) > 0.09, "and every playhead plays it in turn (%g)", rms (q.outL, c, q.now()));
+
+    // Four, own speeds: each keeps the speed it was started with
+    Rig f;
+    f.record (0, L, sine (400.0, 48000.0, 0.2f)); f.p.deck[0].heads = FourFree; f.run (640);
+    f.p.deck[0].speed = 0.25f; f.run (640); f.press (0, BtnRetrig); f.run (640);
+    f.p.deck[0].speed = 0.75f; f.run (640); f.press (0, BtnRetrig); f.run (640);
+    f.p.deck[0].speed = 1.0f; f.run (4800);                   // (turned, but nothing started with it)
+    const long d = f.now(); f.run (24000);
+    CHECK (std::fabs (level (f.outL, d, f.now(), 400.0, 48000.0) - 0.2) < 0.02 && std::fabs (level (f.outL, d, f.now(), 200.0, 48000.0) - 0.2) < 0.02 && std::fabs (level (f.outL, d, f.now(), 800.0, 48000.0) - 0.2) < 0.02
+           && level (f.outL, d, f.now(), 1600.0, 48000.0) < 0.01, "three playheads at 1x, 0.5x and 2x (%g %g %g)", level (f.outL, d, f.now(), 400.0, 48000.0), level (f.outL, d, f.now(), 200.0, 48000.0), level (f.outL, d, f.now(), 800.0, 48000.0));
+
+    // Loud loops: held below full scale together
+    Rig h; h.record (0, L, noise (51, 0.95f)); h.p.deck[0].heads = FourHeads; for (int k = 0; k < 5; ++k) { h.press (0, BtnRetrig); h.run (500); }
+    const long g = h.now(); h.run (L);
+    CHECK (peak (h.outL, g, h.now()) <= 1.0f, "four loud playheads stay below full scale (%g)", peak (h.outL, g, h.now()));
+
+    // One-shot with four: each plays once
+    Rig o; o.p.deck[0].playMode = OneShot; o.p.deck[0].heads = FourHeads; o.record (0, L, noise (52, 0.2f)); o.run (2 * L);
+    for (int k = 0; k < 3; ++k) { o.press (0, BtnRetrig); o.run (9600); }
+    CHECK (o.e.view (0).heads == 3, "one-shot: three playheads on their way (%d)", o.e.view (0).heads.load());
+    o.run (L); CHECK (o.e.view (0).state == DeckView::Resting, "and all of them end"); 
+    // Undo keeps them; Erase and Logic's Play leave one
+    r.press (0, BtnUndo); r.run (4800); r.press (0, BtnUndo); r.run (4800);
+    r.press (0, BtnErase); r.run (4800); r.press (0, BtnUndo); r.run (4800);
+    CHECK (r.e.view (0).heads == 1 && r.e.view (0).state == DeckView::Playing, "after Erase: one playhead");
+}
+
+static void testQuantise()
+{
+    for (int entry = 1; entry <= 10; ++entry)
+    {
+        const int n = quantiseParts (entry); const long L = 48011;
+        Rig r; r.record (0, L, noise (53)); r.p.deck[0].quant = entry;
+        double worst = 0; bool parts = true;
+        for (float start : { 0.0f, 0.13f, 0.5f, 0.77f, 1.0f })
+            for (float len : { 0.0f, 0.4f, 0.7f, 0.9f, 1.0f })
+            {
+                r.p.deck[0].start = start; r.p.deck[0].length = len; r.run (640);
+                const double s = r.e.view (0).startSeconds * 48000.0 / L * n, l = r.e.view (0).lengthSeconds * 48000.0 / L * n;
+                worst = std::max (worst, std::max (std::fabs (s - std::round (s)), std::fabs (l - std::round (l))) * L / n);
+                if (std::round (l) < 1.0 || std::round (l) > n || std::round (s) > n - 1) parts = false;
+                if (std::fabs (s - std::min<double> (n - 1, start * n)) > 0.51) parts = false;
+            }
+        CHECK (worst < 1.01 && parts, "1/%d: Start and Length sit on whole slices (within %g samples)", n, worst);
+    }
+    Rig r; r.record (0, 48000, noise (53)); r.p.deck[0].start = 0.13f; r.run (640); const double was = r.e.view (0).startSeconds;
+    r.p.deck[0].quant = 3; r.run (640); r.p.deck[0].quant = 0; r.run (640);
+    CHECK (r.e.view (0).startSeconds == was, "Off: exactly the knob again");
+}
+
+static void testGrid()
+{
+    // The lines themselves
+    CHECK (nextLine (1, 0.0, 0.0, 4.0) == 0.25 && nextLine (3, 0.99, 0.0, 4.0) == 1.0 && nextLine (4, 3.0, 0.0, 3.5) == 3.5 && nextLine (5, 3.9, 0.0, 4.0) == 4.0 && nextLine (5, 4.0, 4.0, 4.0) == 8.0
+           && nextLine (6, 4.0, 4.0, 4.0) == 8.0 && nextLine (7, 1.0, 0.0, 4.0) == 16.0 && nextLine (8, 33.0, 32.0, 4.0) == 64.0 && nextLine (5, -1.0, -4.0, 4.0) == 0.0 && nextLine (2, 2.9, 0.0, 3.0) == 3.0, "grid lines");
+    // Rec sync: the loop starts and stops on the lines, to the sample, at any block size and tempo
+    for (int block : { 1, 64, 333, 2048 })
+        for (double tempo : { 120.0, 97.3, 174.0 })
+            for (int entry : { 3, 5, 6 })
+            {
+                Rig r (48000.0, block); r.tempo = tempo; r.t.playing = true; r.p.deck[0].recSync = entry;
+                const double spq = 48000.0 * 60.0 / tempo, step = gridBars (entry) > 0 ? 4.0 * gridBars (entry) : gridStep (entry);
+                r.run (5000, noise (54)); r.p.deck[0].rec = true; const long pressed = r.now(); r.run (64, noise (54));
+                CHECK (r.e.view (0).waiting == DeckView::ForLine || step * spq < 5200, "waits for the line");
+                r.run ((long) (step * spq), noise (54));
+                CHECK (r.e.view (0).state == DeckView::RecordingFirst, "recording");
+                r.p.deck[0].rec = false; r.run ((long) (2.2 * step * spq), noise (54));
+                const long begun = std::lround (std::ceil ((double) pressed / (step * spq)) * step * spq), L = std::lround (r.e.view (0).loopSeconds * 48000.0);
+                CHECK (std::fabs ((double) L - step * spq) <= 1.0, "block %d, %g bpm, entry %d: the loop is %ld samples (a grid step is %.1f)", block, tempo, entry, L, step * spq);
+                auto s = r.e.snapshot (0); long wrong = 0; for (long i = 0; i < L; ++i) if (s->get (0, i) != r.inL[(size_t) (begun + i)]) ++wrong;
+                CHECK (wrong == 0, "block %d, %g bpm, entry %d: it is what was played from the line on (%ld wrong)", block, tempo, entry, wrong);
+            }
+    // Pressed again before the line: nothing happens. Logic stopped: it waits for Play and starts with it.
+    {
+        Rig r; r.tempo = 120.0; r.t.playing = true; r.p.deck[0].recSync = 5; r.run (1000);
+        r.p.deck[0].rec = true; r.run (1000); r.p.deck[0].rec = false; r.run (200000);
+        CHECK (r.e.view (0).state == DeckView::Empty, "a second press before the line calls it off");
+        r.t.playing = false; r.run (4800); r.p.deck[0].rec = true; r.run (48000);
+        CHECK (r.e.view (0).state == DeckView::Empty && r.e.view (0).waiting == DeckView::ForPlay, "Logic stopped: waits for Play");
+        r.quarters = 16.0; r.t.playing = true; const long a = r.now(); r.run (90000, noise (55)); r.p.deck[0].rec = false; r.run (20000, noise (55));
+        auto s = r.e.snapshot (0);
+        CHECK (s != nullptr && s->length == 96000 && s->get (0, 5000) == r.inL[(size_t) (a + 5000)], "it starts with Play, on the bar, and stops a bar later (%lld)", s ? (long long) s->length : 0);
+        // over the loop: starts and stops on lines; a stop called off goes on
+        r.run (1000); r.p.deck[0].rec = true; r.run (96000, noise (55)); r.p.deck[0].rec = false; r.run (640); 
+        CHECK (r.e.view (0).waiting == DeckView::ForLineToStop && r.e.view (0).state == DeckView::Overdubbing, "the stop waits too");
+        r.p.deck[0].rec = true; r.run (120000); CHECK (r.e.view (0).state == DeckView::Overdubbing, "and can be called off");
+        r.p.deck[0].rec = false; r.run (640); r.t.playing = false; r.run (4800); CHECK (r.e.view (0).state == DeckView::Paused && r.e.view (0).waiting == DeckView::Nothing, "Logic's Stop ends it at once");
+        // armed + sync
+        r.p.deck[0].monitor = MonitorArmed; r.t.playing = true; r.run (1000); r.p.deck[0].rec = true; r.run (640); const int one = r.e.view (0).waiting; r.p.deck[0].rec = false; r.run (640);
+        CHECK (one == DeckView::Armed && r.e.view (0).waiting == DeckView::ForLine, "When armed: the first press arms, the second waits for the line");
+        r.p.deck[0].rec = true; r.run (640); CHECK (r.e.view (0).waiting == DeckView::Armed, "pressed again while waiting: back to armed");
+    }
+    // No tempo known: at once
+    { Rig r; r.p.deck[0].recSync = 5; r.p.deck[0].rec = true; r.run (640); CHECK (r.e.view (0).state == DeckView::RecordingFirst, "without a song position Rec sync does not wait for ever"); }
+
+    // Retrig every: at each line the head is at Start, whatever the block size; the sound does not depend on the block size
+    std::vector<float> first;
+    for (int block : { 64, 1, 777 })
+    {
+        Rig r (48000.0, block); r.tempo = 125.0; r.t.playing = true;               // a quarter = 23040 samples
+        r.record (0, 50000, noise (56), {}, false); r.p.deck[0].retrigEvery = 3; r.p.deck[0].start = 0.2f; r.p.deck[0].slew = 0.0f; r.run (3 * 23040 - 50000 + 40);
+        const long a = r.now(); r.run (23040 * 4);
+        CHECK (difference (r.outL, a + 200, r.outL, a + 23040 + 200, 23040 * 3 - 200) == 0.0, "block %d: every quarter sounds the same", block);
+        CHECK (difference (r.outL, a + 200, r.inL, 10000 + 240, 22000) == 0.0, "block %d: and starts at Start", block);
+        if (first.empty()) first.assign (r.outL.begin() + a, r.outL.begin() + a + 80000);
+        else CHECK (difference (first, 0, r.outL, a, 80000) == 0.0, "block %d: the same as with 64", block);
+    }
+    // A loop exactly a bar long, retriggered every bar: nothing changes (its own join is used, not a jump)
+    {
+        auto play = [] (int every) { Rig r; r.tempo = 120.0; r.t.playing = true; r.p.deck[0].recSync = 5; r.p.deck[0].rec = true; r.run (50000, noise (57)); r.p.deck[0].rec = false; r.run (60000, noise (57)); r.p.deck[0].retrigEvery = every; const long a = r.now(); r.run (400000); return std::vector<float> (r.outL.begin() + a, r.outL.end()); };
+        const auto x = play (0), y = play (5); CHECK (x == y, "a loop of a bar, retriggered every bar, sounds as without");
+    }
+    // Logic's cycle: the song jumps back in the middle of a block, or between blocks. One start at the cycle's first line each time.
+    for (int cut : { 0, 20 })
+    {
+        Rig r; r.tempo = 120.0; r.t.playing = true; r.record (0, 60000, noise (58), {}, false);
+        r.p.deck[0].retrigEvery = 5; int starts = 0; double was = 0;
+        for (int k = 0; k < 6000; ++k)
+        {
+            if (r.quarters >= 4.0 - 1e-9 + cut * 120.0 / 60.0 / 48000.0) r.quarters -= 4.0;
+            r.run (64); const double h = r.e.view (0).headSeconds; if (h < was - 1e-6 && h < 0.002) ++starts; was = h;
+        }
+        CHECK (starts >= 3 && starts <= 4 + 6, "a cycle of one bar (cut %d): %d starts", cut, starts);
+    }
+}
+
+static void testClock()
+{
+    // Clocks to the other deck: that many in each pass of the playing part, evenly
+    for (int n : { 1, 3, 4, 16 })
+        for (float speed : { 0.5f, -0.5f, 0.75f })
+        {
+            Rig r (48000.0, 16);
+            r.p.auxIn = -1.0f; r.record (0, 48000, noise (60), {}, false); r.p.auxIn = 1.0f; r.record (1, 96000, noise (61), {}, false);
+            r.p.auxIn = 0; r.p.deck[0].speed = speed; r.p.deck[0].clocks = n; r.p.deck[0].clockTo = ClockOther; r.p.deck[1].playMode = Looping;
+            r.run (9600);
+            std::vector<long> at; double was = r.e.view (1).headSeconds;
+            const double x = std::fabs (speedFromKnob (speed, 0)), step = 48000.0 / n / x;
+            for (int k = 0; k < 9000; ++k) { r.run (16); const double h = r.e.view (1).headSeconds; if (h < was - 1e-6) at.push_back (r.now() - std::lround (h * 48000.0)); was = h; }
+            double worst = 0; for (size_t i = 1; i < at.size(); ++i) worst = std::max (worst, std::fabs ((double) (at[i] - at[i - 1]) - step));
+            CHECK (std::fabs ((double) at.size() - 144000.0 / step) <= 1.0 && worst <= 1.6, "%d clocks at %gx: %d in 3 s, uneven by %g samples", n, x, (int) at.size(), worst);
+        }
+    // To this deck: the first slice repeats, in time to the sample
+    Rig r; r.record (0, 48000, noise (62), {}, false); r.p.deck[0].clocks = 4; r.p.deck[0].clockTo = ClockThis; r.run (48000 + 640);
+    const long a = r.now(); r.run (48000);
+    CHECK (difference (r.outL, a, r.outL, a + 12000, 36000) == 0.0 && difference (r.outL, a, r.inL, 640, 11000) == 0.0, "clocked by itself, four a loop: the first quarter over and over");
+    r.p.deck[0].heads = FourHeads; r.run (48000 * 2);
+    CHECK (r.e.view (0).heads == 4, "with four playheads: four echoes (%d)", r.e.view (0).heads.load());
+    std::vector<double> where; for (int k = 0; k < 4; ++k) where.push_back (r.e.view (0).headAt[k]);
+    std::sort (where.begin(), where.end());
+    double gap = 0; for (size_t k = 1; k < 4; ++k) gap = std::max (gap, std::fabs (where[k] - where[k - 1] - 0.25));
+    CHECK (gap < 1e-4, "a quarter of the loop apart (%g)", gap);
+    // One a loop, one-shot: it keeps itself going
+    Rig q; q.p.deck[0].playMode = OneShot; q.record (0, 24000, noise (63), {}, false); q.p.deck[0].clocks = 1; q.p.deck[0].clockTo = ClockThis; q.run (24000 * 10);
+    CHECK (q.e.view (0).state == DeckView::Playing && std::fabs (q.e.view (0).headSeconds) < 0.0005, "one-shot with one clock a loop goes round in time (%g)", q.e.view (0).headSeconds.load());
+    // Each clocking the other never locks up
+    Rig w; w.record (0, 20000, noise (64), {}, false); w.record (1, 31000, noise (65), {}, false); for (auto& d : w.p.deck) { d.clocks = 64; d.clockTo = ClockOther; d.heads = FourHeads; }
+    w.run (200000); CHECK (rms (w.outL, 100000, w.now()) > 0.02, "decks clocking each other keep sounding");
+}
+
+static void testSlew()
+{
+    for (float knob : { 0.3f, 0.6f, 1.0f })
+    {
+        Rig r; r.record (0, 48000, sine (300.0, 48000.0)); r.p.deck[0].slew = knob; r.run (640);
+        r.p.deck[0].speed = -0.75f;                          // from 1x to -2x
+        const double T = slewSeconds (knob); bool falling = true; double was = 1.0;
+        r.run ((long) (0.5 * T * 48000.0)); const double half = r.e.view (0).speed;
+        for (int i = 0; i < 20; ++i) { r.run ((long) (0.024 * T * 48000.0)); const double v = r.e.view (0).speed; if (v > was + 1e-6) falling = false; was = v; }
+        r.run ((long) (0.03 * T * 48000.0) + 64);
+        CHECK (std::fabs (half + 0.5) < 0.03 && falling && r.e.view (0).speed == -2.0f, "Slew %g s: half way after half the time (%g), there at the end (%g)", T, half, r.e.view (0).speed.load());
+    }
+    CHECK (slewSeconds (0.0f) == 0.0 && std::fabs (slewSeconds (1.0f) - 5.0) < 1e-9, "off to 5 s");
+    Rig r; r.record (0, 48000, sine (300.0, 48000.0)); r.p.deck[0].slew = 0.8f; r.run (640); r.e.drag (0, true, 0.0f); r.run (9600); r.e.drag (0, false, 0.0f); r.run (4800);
+    CHECK (r.e.view (0).speed > 0.02f && r.e.view (0).speed < 0.5f, "a reel let go comes back slowly (%g)", r.e.view (0).speed.load());
+}
+
+static void testNewSweeps()
+{
+    // The same click test as for 0.1.0, with everything new in use
+    struct Case { const char* name; std::function<void (Rig&, long)> move; };
+    auto four = [] (Rig& r, int mode) { r.p.deck[0].heads = r.p.deck[1].heads = mode; };
+    const Case cases[] = {
+        { "four playheads, Retrigger fast", [=] (Rig& r, long i) { four (r, FourHeads); if (i % 11 == 0) r.press (0, BtnRetrig); } },
+        { "four playheads, Start and Length jumped", [=] (Rig& r, long i) { four (r, FourHeads); if (i % 50 == 0) r.press (0, BtnRetrig); r.p.deck[0].start = (i / 40) % 2 ? 0.1f : 0.7f; r.p.deck[0].length = (i / 70) % 2 ? 0.5f : 1.0f; } },
+        { "four playheads, Speed swept through zero", [=] (Rig& r, long i) { four (r, FourHeads); if (i % 90 == 0) r.press (0, BtnRetrig); r.p.deck[0].speed = (float) std::sin (i * 0.002); } },
+        { "four playheads coming and going", [=] (Rig& r, long i) { r.p.deck[0].heads = (int) (i / 60) % 3; if (i % 17 == 0) r.press (0, BtnRetrig); if (i % 29 == 0) r.press (0, BtnHeadOff); } },
+        { "own speeds", [=] (Rig& r, long i) { four (r, FourFree); r.p.deck[0].speed = (float) std::sin (i * 0.01); if (i % 41 == 0) r.press (0, BtnRetrig); } },
+        { "own speeds, reel dragged", [=] (Rig& r, long i) { four (r, FourFree); r.p.deck[0].speed = (float) std::sin (i * 0.01); if (i % 61 == 0) r.press (0, BtnRetrig); r.e.drag (0, (i / 40) % 3 == 1, 3.0f * (float) std::sin (i * 0.05)); } },
+        { "one-shot, Retrigger at random", [] (Rig& r, long i) { r.p.deck[0].playMode = r.p.deck[1].playMode = OneShot; if ((i * 7919) % 131 == 0) r.press ((int) i % 2, BtnRetrig); r.p.deck[0].length = 0.6f; } },
+        { "one-shot, backwards and turning round", [] (Rig& r, long i) { r.p.deck[0].playMode = OneShot; r.p.deck[0].length = 0.6f; r.p.deck[0].start = 0.3f; if (i % 170 == 0) r.press (0, BtnRetrig); r.p.deck[0].speed = (i / 45) % 2 ? 0.5f : -0.5f; } },
+        { "Play mode switched", [] (Rig& r, long i) { r.p.deck[0].playMode = (int) (i / 37) % 2; r.p.deck[0].length = 0.5f; r.p.deck[0].speed = (i / 200) % 2 ? 0.5f : -0.6f; if (i % 60 == 0) r.press (0, BtnRetrig); } },
+        { "Quantise switched, Start and Length swept", [] (Rig& r, long i) { r.p.deck[0].quant = (int) (i / 50) % 11; r.p.deck[0].start = 0.5f + 0.5f * (float) std::sin (i * 0.004); r.p.deck[0].length = 0.7f + 0.3f * (float) std::sin (i * 0.003); } },
+        { "Retrig every 1/16 and clocks both ways", [] (Rig& r, long i) { r.tempo = 140.0; r.t.playing = true; r.p.deck[0].retrigEvery = 1; r.p.deck[0].clockTo = ClockOther; r.p.deck[1].clockTo = ClockOther; r.p.deck[1].clocks = 1 + (int) (i / 100) % 16; r.p.deck[1].heads = FourHeads; } },
+        { "64 clocks of a short loop to itself", [] (Rig& r, long i) { r.p.deck[0].length = 0.5f; r.p.deck[0].clocks = 64; r.p.deck[0].clockTo = ClockThis; r.p.deck[0].heads = (i / 400) % 2 ? FourHeads : OneHead; } },
+        { "Slew with Speed jumped", [] (Rig& r, long i) { r.p.deck[0].slew = 0.5f; r.p.deck[0].speed = (i / 60) % 2 ? 0.9f : -0.75f; } },
+        { "Erase, Undo, stop and start with four and one-shot", [=] (Rig& r, long i) { four (r, FourHeads); r.p.deck[0].playMode = (int) (i / 300) % 2; r.t.known = true; r.t.playing = (i / 90) % 3 != 0; if (i % 13 == 0) r.press (0, BtnRetrig); if (i % 80 == 10) r.press (0, BtnErase); if (i % 80 == 50) r.press (0, BtnUndo); } },
+        { "Link switched with four, own speeds", [=] (Rig& r, long i) { four (r, 1 + (int) (i / 500) % 2); r.p.link = (i / 77) % 2 == 1; if (i % 19 == 0) r.press ((int) i % 2, BtnRetrig); r.p.deck[1].speed = 0.3f; r.p.deck[1].playMode = (int) (i / 700) % 2; } },
+        { "Replace and overdub silence with four, own speeds", [=] (Rig& r, long i) { four (r, FourFree); r.p.deck[0].rec = (i / 60) % 2 == 0; r.p.deck[0].recMode = (int) (i / 240) % 2; r.p.deck[0].speed = (i / 70) % 3 ? 0.5f : 0.62f; if (i % 33 == 0) r.press (0, BtnRetrig); } },
+        { "Monitor switched", [] (Rig& r, long i) { r.p.deck[0].monitor = r.p.deck[1].monitor = (int) (i / 20) % 3; if (i % 30 == 0) r.p.deck[0].rec = ! r.p.deck[0].rec; } },
+    };
+    for (const auto& c : cases)
+    {
+        Rig r;
+        r.record (0, 40000, sine (200.0, 48000.0, 0.25f));
+        r.p.auxIn = 1.0f;
+        r.record (1, 30000, sine (200.0, 48000.0, 0.25f));
+        r.p.auxIn = 0.0f;
+        const Signal in = std::string (c.name) == "Monitor switched" ? sine (200.0, 48000.0, 0.25f) : Signal();
+        r.run (640, in);
+        const long from = r.now();
+        for (long i = 0; i < 3000; ++i) { c.move (r, i); r.run (64, in); }
+        const double w = kTau * 200.0 * 4.0 / 48000.0;
+        const float s = sharpest (r.outL, from, r.now()), limit = (float) (2.0 * 0.5 * w * w) + 0.02f;
+        CHECK (s < limit, "%s: sharpest %g, limit %g", c.name, s, limit);
+        CHECK (peak (r.outL, from, r.now()) < 2.1f && rms (r.outL, from, r.now()) > 0.003, "%s: level (%g, %g)", c.name, peak (r.outL, from, r.now()), rms (r.outL, from, r.now()));
+    }
+    std::printf ("sweeps, new controls: %d kinds, no clicks\n", (int) (sizeof (cases) / sizeof (cases[0])));
+}
+
+static void testNewTogether()
+{
+    // Link: deck B follows all of it, in step to the sample
+    Rig r; r.tempo = 131.0; r.t.playing = true; r.p.link = true; auto& d = r.p.deck[0];
+    r.p.deck[1].playMode = OneShot; r.p.deck[1].heads = FourFree; r.p.deck[1].quant = 7; r.p.deck[1].recSync = 8;   // deck B's own must not matter
+    d.recSync = 3; r.run (999); d.rec = true; r.run (30000, noise (70)); d.rec = false; r.run (60000, noise (70));
+    CHECK (r.e.view (0).loopSeconds > 0.1 && r.e.view (0).loopSeconds == r.e.view (1).loopSeconds, "linked: Rec sync makes two equal loops");
+    d.heads = FourHeads; d.retrigEvery = 3; d.clockTo = ClockOther; d.clocks = 3; d.length = 0.9f; d.quant = 5;
+    bool together = true;
+    auto same = [&] { auto &a = r.e.view (0), &b = r.e.view (1); if (a.heads != b.heads || a.state != b.state) return false; for (int k = 0; k < a.heads; ++k) if (a.headAt[k] != b.headAt[k]) return false; return true; };
+    for (int i = 0; i < 400; ++i) { if (i % 40 == 7) r.press (0, BtnRetrig); if (i == 200) d.playMode = OneShot; if (i == 300) d.heads = FourFree; if (i % 50 == 3) d.speed = 0.4f + 0.001f * i; r.run (500); if (! same()) together = false; }
+    CHECK (together, "linked with four playheads, grid, clock, one-shot: in step to the sample");
+    // Linked while deck A has four playheads running: deck B takes them over
+    Rig q; q.record (0, 40000, noise (71), {}, false); q.record (1, 40000, noise (72), {}, false); q.p.deck[0].heads = FourHeads; for (int k = 0; k < 3; ++k) { q.press (0, BtnRetrig); q.run (3000); }
+    q.p.link = true; q.run (3000);
+    bool eq = q.e.view (0).heads == 4 && q.e.view (1).heads == 4;
+    std::vector<double> a, b; for (int k = 0; k < 4; ++k) { a.push_back (q.e.view (0).headAt[k]); b.push_back (q.e.view (1).headAt[k]); } std::sort (a.begin(), a.end()); std::sort (b.begin(), b.end());
+    CHECK (eq && a == b, "Link takes over all four playheads (%d, %d)", q.e.view (0).heads.load(), q.e.view (1).heads.load());
+    // One-shot recording with Rec sync: starts on the line, ends after one pass
+    Rig s; s.tempo = 120.0; s.t.playing = true; s.record (0, 30000, {}, {}, true); s.p.deck[0].recSync = 3; s.p.deck[0].recMode = OneShot; s.p.deck[0].dub = 1.0f; s.p.deck[0].rec = true;
+    long recorded = 0; for (int i = 0; i < 3000; ++i) { s.run (32, noise (73)); if (s.e.view (0).state == DeckView::Overdubbing) recorded += 32; if (s.e.takeRecordStopped (0)) s.p.deck[0].rec = false; }
+    CHECK (std::labs (recorded - 30000) < 400 && s.e.view (0).state == DeckView::Playing, "one-shot from the line, one pass long (%ld)", recorded);
+    // A bounce with everything on is the same twice, and at another block size
+    auto bounce = [] (int block)
+    {
+        Rig z (48000.0, block); z.tempo = 118.0; z.t.playing = true; auto &k = z.p.deck[0], &m = z.p.deck[1];
+        k.recSync = 5; m.recSync = 3; k.rec = m.rec = true; z.run (96000, noise (74)); k.rec = m.rec = false; z.run (201600, noise (74));
+        k.heads = FourFree; k.retrigEvery = 4; k.clockTo = ClockOther; k.clocks = 6; m.heads = FourHeads; m.playMode = OneShot; m.slew = 0.4f; m.recMode = OneShot; k.speed = -0.4f; m.rec = true; z.run (288000, noise (75)); return z.outL;
+    };
+    const auto x = bounce (64), y = bounce (64), v = bounce (480);
+    CHECK (x == y, "the same twice"); CHECK (difference (x, 0, v, 0, (long) x.size()) < 1e-5, "and at another block size (%g)", difference (x, 0, v, 0, (long) x.size()));
 }
 
 // ---- memory and CPU ----
@@ -781,6 +1241,12 @@ static void testCpu()
     everyday = std::max (everyday, measure ("both decks overdubbing at 1x, feeding:", [] (Params& p) { p.feedAB = p.feedBA = 0.5f; }, true));
     everyday = std::max (everyday, measure ("both decks at 0.7x:", [] (Params& p) { p.deck[0].speed = p.deck[1].speed = 0.37f; }, false));
     const double extreme = measure ("both decks overdubbing at -3.5x (extreme):", [] (Params& p) { p.deck[0].speed = p.deck[1].speed = -0.95f; }, true);
+    // Four playheads on both decks: 4%.
+    constexpr double kFourLimit = 4.0;
+    auto four = [] (Params& p) { for (auto& d : p.deck) { d.heads = FourHeads; d.clockTo = ClockThis; d.clocks = 5; } };
+    const double heads = measure ("both decks, four playheads at 0.7x:", [=] (Params& p) { four (p); p.deck[0].speed = p.deck[1].speed = 0.37f; }, false);
+    const double most = measure ("both decks, four playheads at -3.5x, overdubbing:", [=] (Params& p) { four (p); p.deck[0].speed = p.deck[1].speed = -0.95f; p.feedAB = p.feedBA = 0.5f; }, true);
+    CHECK (heads < kFourLimit && most < kFourLimit, "four playheads on both decks: %.2f%% and %.2f%% (limit %g%%)", heads, most, kFourLimit);
     CHECK (everyday < kLimit, "everyday use %.2f%% (limit %g%%)", everyday, kLimit);
     CHECK (extreme < kExtremeLimit, "extreme setting %.2f%% (limit %g%%)", extreme, kExtremeLimit);
 }
@@ -792,7 +1258,9 @@ int main (int argc, char** argv)
     const bool cpu = ! (argc > 2 && std::string (argv[2]) == "nocpu");
     if (std::getenv ("KIOKUITO_NO_MEMORY_TEST") == nullptr) testMemory();     // (checkers use memory of their own)
     testDry(); testFirstLoop(); testJoin(); testSpeed(); testSweeps(); testOverdub(); testPileUp(); testFeed(); testUndo(); testLink();
-    testTransport(); testMaxLength(); testOtherRate(); testShots(); testBadInput(); testMayhem (soak); if (cpu) testCpu();
+    testTransport(); testMaxLength(); testOtherRate(); testShots(); testBadInput();
+    testMonitor(); testOneShotRecord(); testOneShotPlay(); testHeads(); testQuantise(); testGrid(); testClock(); testSlew(); testNewSweeps(); testNewTogether();
+    testMayhem (soak); if (cpu) testCpu();
     std::printf ("engine tests: %d checks, %d failed\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

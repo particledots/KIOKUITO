@@ -43,7 +43,7 @@ static int checks = 0, failures = 0;
     } while (0)
 
 static constexpr int kShippedControls = 61;                   // 0.1.0
-static const char* const kVersions[] = { "0.1.0" };           // every version whose saved state is stored in golden/
+static const char* const kVersions[] = { "0.1.0", "0.2.0" };  // every version whose saved state is stored in golden/
 using Proc = KiokuitoAudioProcessor;
 
 static std::vector<juce::RangedAudioParameter*> allParams (Proc& proc)
@@ -141,6 +141,7 @@ static void writeGolden (const juce::File& goldenDir)
             e->setAttribute ("nowPath", juce::String ("/Volumes/Loops/KIOKUITO/Project loops/2026-12-23 09.00.00 ") + (d == 0 ? "A" : "B") + ".wav");
             e->setAttribute ("nowInFolder", juce::String ("Project loops/2026-12-23 09.00.00 ") + (d == 0 ? "A" : "B") + ".wav");
         }
+        xml->createNewChildElement ("OLDLOOPS")->setAttribute ("ids", "99aa bb00cc11dd22ee33");
         xml->writeTo (f);
         std::printf ("wrote %s\n", f.getFullPathName().toRawUTF8());
     }
@@ -151,7 +152,20 @@ static void writeGolden (const juce::File& goldenDir)
 struct FakeLogic : public juce::AudioPlayHead
 {
     bool playing = true;
-    juce::Optional<PositionInfo> getPosition() const override { PositionInfo i; i.setIsPlaying (playing); i.setBpm (120.0); return i; }
+    double quarters = -1000.0;                                // where the song is; not told while below -100
+    juce::Optional<PositionInfo> getPosition() const override
+    {
+        PositionInfo i;
+        i.setIsPlaying (playing);
+        i.setBpm (120.0);
+        if (quarters > -100.0)
+        {
+            i.setPpqPosition (quarters);
+            i.setTimeSignature (juce::AudioPlayHead::TimeSignature { 3, 4 });
+            i.setPpqPositionOfLastBarStart (std::floor (quarters / 3.0) * 3.0);
+        }
+        return i;
+    }
 };
 
 static float noiseAt (long i, unsigned seed) { uint32_t x = (uint32_t) i * 2654435761u + seed * 977u; x ^= x >> 15; x *= 2246822519u; x ^= x >> 13; x *= 3266489917u; x ^= x >> 16; return 0.4f * ((float) (x & 0xffffff) / 8388608.0f - 1.0f); }
@@ -191,6 +205,7 @@ struct Runner
             in.insert (in.end(), l, l + block);
             proc.processBlock (buffer, midi);
             clock += block;
+            if (logic.playing && logic.quarters > -100.0) logic.quarters += block * 2.0 / rate;
             out.insert (out.end(), l, l + block);
             outR.insert (outR.end(), buffer.getReadPointer (1), buffer.getReadPointer (1) + block);
         }
@@ -274,6 +289,8 @@ static void testSavedProjects (const juce::File& goldenDir)
         loaded.tickNow();
         CHECK (loaded.getLibrary().status (0).what == LoopLibrary::Status::Missing && loaded.getLibrary().status (1).what == LoopLibrary::Status::Missing, "%s: both loops are known, and missing", version);
         CHECK (loaded.getLibrary().forProject (0).now.id == 0xa1b2c3d4e5f60718ull && loaded.getLibrary().forProject (1).now.id == 0x1122334455667788ull, "%s: the links are kept", version);
+        if (xml->getChildByName ("OLDLOOPS") != nullptr)
+            CHECK (loaded.getLibrary().replacedIds() == std::vector<uint64_t> ({ 0x99aaull, 0xbb00cc11dd22ee33ull }), "%s: the replaced copies are known", version);
         std::printf ("saved project of %s: %d controls restored exactly\n", version, checked);
     }
     // First load: the engine's own defaults
@@ -285,7 +302,9 @@ static void testSavedProjects (const juce::File& goldenDir)
     {
         const auto &a = want.deck[d], &b = got.deck[d];
         same = same && a.rec == b.rec && a.recStyle == b.recStyle && std::fabs (a.speed - b.speed) < 1e-5f && a.snap == b.snap && a.start == b.start && a.length == b.length
-               && std::fabs (a.fadeMs - b.fadeMs) < 1e-3f && a.inLevel == b.inLevel && std::fabs (a.dub - b.dub) < 1e-5f && a.outLevel == b.outLevel;
+               && std::fabs (a.fadeMs - b.fadeMs) < 1e-3f && a.inLevel == b.inLevel && std::fabs (a.dub - b.dub) < 1e-5f && a.outLevel == b.outLevel
+               && a.slew == b.slew && a.monitor == b.monitor && a.recMode == b.recMode && a.playMode == b.playMode && a.heads == b.heads && a.quant == b.quant
+               && a.recSync == b.recSync && a.retrigEvery == b.retrigEvery && a.clocks == b.clocks && a.clockTo == b.clockTo;
     }
     CHECK (same, "the control defaults are the engine's first-load settings");
     CHECK (Proc::kZooms[fresh.getZoom()] == 1.0f, "default zoom 100%%");
@@ -319,6 +338,30 @@ static void testSound()
         CHECK (realValue (param (r.proc, deckId (0, dRec))) == 0.0f && r.view (0).state == DeckView::Paused, "Logic stopped: Rec goes off, the deck pauses");
         r.logic.playing = true; r.run (2048);
         CHECK (r.view (0).state == DeckView::Playing, "Logic plays: so does the deck");
+    }
+    // Milestone 2 through its controls: Logic's bars (here of three quarters), the minus button, the clock menu
+    {
+        Runner r; r.logic.quarters = 0.0;                     // 120 bpm: a bar of 3/4 = 72000 samples
+        set (r.proc, deckId (0, dRecSync), 5.0f);
+        r.run (5120, 13); set (r.proc, deckId (0, dRec), 1.0f); r.run (70144, 13);
+        CHECK (r.view (0).state == DeckView::RecordingFirst, "Rec sync: recording from the bar line");
+        set (r.proc, deckId (0, dRec), 0.0f); r.run (92160, 13);
+        CHECK (std::lround (r.view (0).loopSeconds * 48000.0) == 72000, "a loop of one bar of 3/4 (%g samples)", r.view (0).loopSeconds * 48000.0);
+        auto s = r.proc.getEngine().snapshot (0); long wrong = 0; for (int64_t i = 0; s != nullptr && i < s->length; ++i) if (s->get (0, i) != r.in[(size_t) (72000 + i)]) ++wrong;
+        CHECK (s != nullptr && wrong == 0, "exactly that bar (%ld wrong)", wrong);
+        set (r.proc, deckId (0, dHeads), 1.0f); r.run (4096);
+        for (int k = 0; k < 3; ++k) { r.tap (deckId (0, dRetrig)); r.run (4096); }
+        CHECK (r.view (0).heads == 4, "four playheads (%d)", r.view (0).heads.load());
+        r.tap (deckId (0, dHeadOff)); r.run (4096);
+        CHECK (r.view (0).heads == 3, "Remove playhead (%d)", r.view (0).heads.load());
+        set (r.proc, deckId (0, dClockDiv), 12.0f); CHECK (r.proc.readParams().deck[0].clocks == 16, "the Clock menu's thirteenth entry is 16 per loop");
+        // A project opened over an armed deck: nothing starts recording
+        Runner q; set (q.proc, deckId (0, dMonitor), 1.0f); const auto project = saveProject (q.proc);
+        set (q.proc, deckId (0, dRec), 1.0f); q.run (2048, 14); const int was = q.view (0).waiting;
+        openProject (q.proc, project); q.run (4096, 14);
+        CHECK (was == DeckView::Armed && q.view (0).state == DeckView::Empty && q.view (0).waiting == DeckView::Nothing, "a project opened over an armed deck does not start a recording");
+        // When armed, all the way through the switch: arm, record, stop; then the switch is off again
+        q.record (0, 0, 14); set (q.proc, deckId (0, dRec), 1.0f); q.run (2048, 14); CHECK (q.view (0).state == DeckView::RecordingFirst || q.view (0).waiting == DeckView::Armed, "armed");
     }
     // Buttons while Logic is not running the plugin at all
     {
@@ -406,6 +449,17 @@ static void testLoopsInProjects()
         c.settle();
         CHECK (std::fabs (c.view (0).loopSeconds - 60160.0 / 48000.0) < 1e-9, "at another sample rate the loop is just as long (%g s)", c.view (0).loopSeconds.load());
         CHECK (loopDifference (a.proc, c.proc, 0) < 1e-6, "and still the same sound, sample for sample");
+    }
+    // The project remembers which copies it no longer uses, and the Old loops list knows them again
+    {
+        Runner b; openProject (b.proc, project); b.settle();
+        const auto was = b.proc.getLibrary().forProject (0).now.id;
+        set (b.proc, deckId (0, dRec), 1.0f); b.run (4096, 25); set (b.proc, deckId (0, dRec), 0.0f); b.run (4096);
+        saveProject (b.proc); b.settle(); const auto later = saveProject (b.proc);
+        CHECK (b.proc.getLibrary().replacedIds() == std::vector<uint64_t> { was }, "one replaced copy");
+        Runner c; openProject (c.proc, later); c.settle();
+        CHECK (c.proc.getLibrary().replacedIds() == std::vector<uint64_t> { was }, "still known when the project is opened again");
+        CHECK (saveProject (c.proc) == later, "and saved again the same");
     }
     // A project saved while a recording is running never opens recording
     set (a.proc, deckId (0, dRec), 1.0f); a.run (4096, 23);
@@ -594,8 +648,9 @@ static void testPanel()
         const auto id = allParams (proc)[(size_t) i]->paramID;
         auto* c = panel.findControl (id);
         if (c == nullptr) { ++missing; std::printf ("  not on the panel: %s\n", id.toRawUTF8()); continue; }
-        const bool later = i < 2 * kDeckControls ? milestoneOf ((DeckControl) (i % kDeckControls)) > 1 : id == tapeType || id == rootNote;
-        if (later != ! c->isEnabled() || later != (dimOf (*c) < 0.99f)) { ++wrongState; std::printf ("  %s: %s\n", id.toRawUTF8(), later ? "should be dimmed and off" : "should work"); }
+        const bool later = i < 2 * kDeckControls ? milestoneOf ((DeckControl) (i % kDeckControls)) > 2 : id == tapeType || id == rootNote;
+        const bool idle = id.startsWith ("headOff");           // (dimmed with one playhead, as there is none to remove)
+        if (later != ! c->isEnabled() || (later || idle) != (dimOf (*c) < 0.99f)) { ++wrongState; std::printf ("  %s: %s\n", id.toRawUTF8(), later ? "should be dimmed and off" : "should work"); }
     }
     CHECK (missing == 0 && wrongState == 0, "%d controls not on the panel, %d wrongly dimmed or lit", missing, wrongState);
 
@@ -669,6 +724,95 @@ static void testPanel()
     CHECK (r.view (0).speed < -0.02f, "pulled backwards: it runs backwards (%g)", r.view (0).speed.load());
     reel->mouseUp (mouse (88, 43)); r.run (24000);
     CHECK (std::fabs (r.view (0).speed - 1.0f) < 1e-4f, "let go: back to Speed (%g)", r.view (0).speed.load());
+
+    // Milestone 2 on the panel: words and lamps
+    {
+        Runner q; q.logic.quarters = 1.0;
+        std::unique_ptr<juce::AudioProcessorEditor> e2 (q.proc.createEditor());
+        auto& pn = dynamic_cast<KiokuitoAudioProcessorEditor*> (e2.get())->getPanel();
+        auto* rq = dynamic_cast<KkButton*> (pn.findControl ("recA"));
+        auto press = [&] { rq->press(); rq->release(); q.run (2048, 15); };
+        auto words = [&] (const char* detail, int lamp, const char* when)      // lamp: 0 dark, 1 lit, 2 blinking
+        {
+            int lit = 0; for (int i = 0; i < 32; ++i) { q.proc.tickNow(); pn.tickNow(); if (rq->lampLit()) ++lit; }
+            CHECK (pn.detailWords (0).startsWith (detail) && (lamp == 0 ? lit == 0 : lamp == 1 ? lit == 32 : lit == 16), "%s: \"%s\", lamp lit %d of 32", when, pn.detailWords (0).toRawUTF8(), lit);
+            CHECK (widthOf (pn.detailWords (0), font (11.0f)) <= 188.0f, "%s: the words fit (%.0f)", when, widthOf (pn.detailWords (0), font (11.0f)));
+            checkTexts (pn, when);
+        };
+        set (q.proc, "monitorA", 1.0f); q.run (512);
+        press(); words ("armed", 2, "armed");
+        press(); words ("recording: first", 1, "armed, second press");
+        press(); q.proc.tickNow(); q.run (20480); words ("kept when", 0, "armed, third press");
+        CHECK (realValue (param (q.proc, "recA")) == 0.0f, "and the switch is off again");
+        press(); dynamic_cast<KkButton*> (pn.findControl ("eraseA"))->press(); dynamic_cast<KkButton*> (pn.findControl ("eraseA"))->release(); q.run (2048); q.proc.tickNow(); q.run (2048);
+        words ("kept when", 0, "disarmed");
+        set (q.proc, "monitorA", 0.0f); set (q.proc, "recSyncA", 8.0f); q.run (512);
+        press(); words ("waiting: records from", 2, "waiting for the line");
+        q.logic.playing = false; q.run (2048); words ("waiting: records when", 2, "waiting for Play");
+        press(); words ("paused", 0, "called off");
+        q.logic.playing = true; set (q.proc, "recSyncA", 0.0f); q.run (2048); press(); set (q.proc, "recSyncA", 8.0f); q.run (512); press(); words ("recording: stops", 0, "waiting to stop");
+        set (q.proc, "recSyncA", 0.0f); q.run (2048);
+        set (q.proc, "playModeA", 1.0f); q.run (102400); words ("one-shot", 0, "one-shot, waiting");
+        set (q.proc, "headsA", 1.0f); set (q.proc, "slewA", 0.5f); set (q.proc, "playModeA", 0.0f); q.run (4096);
+        for (int k = 0; k < 3; ++k) { q.tap ("retrigA"); q.run (2560); }
+        pn.tickNow();
+        auto* minus = dynamic_cast<KkPush*> (pn.findControl ("headOffA"));
+        CHECK (dimOf (*minus) > 0.99f && q.view (0).heads == 4 && pn.shownText ("slewA") == "224 ms", "four playheads; Slew reads %s", pn.shownText ("slewA").toRawUTF8());
+        minus->click(); q.run (2048); CHECK (q.view (0).heads == 3, "the minus button");
+        checkTexts (pn, "four playheads");
+    }
+
+    // The Old loops list
+    {
+        const auto place = freshHome ("oldloops");
+        Runner q; q.record (0, 20480, 16); saveProject (q.proc); q.settle();
+        for (int k = 0; k < 3; ++k) { set (q.proc, "recA", 1.0f); q.run (4096, 17 + (unsigned) k); set (q.proc, "recA", 0.0f); q.run (4096); saveProject (q.proc); q.settle(); }
+        { Runner o; for (int k = 0; k < 16; ++k) { set (o.proc, "recA", 1.0f); o.run (4096, 30 + (unsigned) k); set (o.proc, "recA", 0.0f); o.run (4096); saveProject (o.proc); o.settle(); } }
+        const auto loops = place.getChildFile ("KIOKUITO/Project loops");
+        CHECK (filesIn (loops) == 20, "%d files", filesIn (loops));
+        std::unique_ptr<juce::AudioProcessorEditor> e2 (q.proc.createEditor());
+        auto* ed2 = dynamic_cast<KiokuitoAudioProcessorEditor*> (e2.get());
+        auto& pn = ed2->getPanel(); auto& list = ed2->getOldLoops();
+        auto look = [&] { q.proc.getLibrary().waitForWrites(); pn.tickNow(); };
+        auto fits = [&] (const char* when)
+        {
+            std::vector<juce::Rectangle<float>> boxes; textLog() = &boxes;
+            juce::Image img (juce::Image::ARGB, list.getWidth(), list.getHeight(), true); juce::Graphics g (img); list.paint (g); textLog() = nullptr;
+            int bad = 0;
+            for (size_t i = 0; i < boxes.size(); ++i)
+            {
+                if (! list.getLocalBounds().toFloat().reduced (12.0f).contains (boxes[i])) ++bad;
+                for (size_t j = i + 1; j < boxes.size(); ++j) if (boxes[i].reduced (0.3f).intersects (boxes[j].reduced (0.3f))) ++bad;
+                for (auto* c : list.getChildren()) if (boxes[i].intersects (c->getBounds().toFloat())) ++bad;
+            }
+            for (auto* c : list.getChildren()) if (auto* p = dynamic_cast<KkPush*> (c)) if (! p->labelFits()) ++bad;
+            CHECK (bad == 0, "Old loops, %s: %d of %d texts out of place", when, bad, (int) boxes.size());
+        };
+        CHECK (! list.isVisible(), "closed at first");
+        dynamic_cast<KkPush*> (pn.findControl ("oldLoops"))->click();
+        CHECK (list.isVisible(), "the button opens it"); fits ("looking");
+        look();
+        auto shown = list.shownRows();
+        CHECK (shown[0] == "REPLACED BY A NEWER COPY" && shown[4] == "MAY BELONG TO OTHER PROJECTS" && shown[1].contains ("deck A"), "three replaced, then the others: %s", shown.joinIntoString (" / ").toRawUTF8());
+        fits ("open");
+        auto clickRow = [&] (int row) { const auto at = list.rowCentre (row).toFloat(); list.mouseDown (juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), at, {}, 1.0f, 0, 0, 0, 0, &list, &list, juce::Time::getCurrentTime(), at, juce::Time::getCurrentTime(), 1, false)); };
+        CHECK (! list.trashButton().isEnabled(), "nothing chosen: no Trash");
+        clickRow (0); CHECK (list.chosenCount() == 0, "a heading can not be chosen");
+        clickRow (5); clickRow (6); clickRow (6); CHECK (list.chosenCount() == 1, "a click chooses, another lets go");
+        list.allButton().click(); CHECK (list.chosenCount() == 4, "all replaced ones, and the one chosen before");
+        list.trashButton().click(); look(); CHECK (filesIn (loops) == 20, "the first click only asks"); fits ("asking");
+        clickRow (5); CHECK (list.chosenCount() == 3, "changing the choice asks again"); list.trashButton().click(); look(); CHECK (filesIn (loops) == 20, "so nothing went");
+        list.trashButton().click(); look();
+        CHECK (filesIn (loops) == 17 && list.shownRows()[0] == "MAY BELONG TO OTHER PROJECTS", "the second click moves the three (%d files left)", filesIn (loops));
+        CHECK (pn.messageWords().startsWith ("3 old loops moved to the Trash"), "%s", pn.messageWords().toRawUTF8());
+        const auto top = list.shownRows()[1]; juce::MouseWheelDetails wheel {}; wheel.deltaY = -1.0f; list.mouseWheelMove (juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), {}, {}, 1.0f, 0, 0, 0, 0, &list, &list, juce::Time::getCurrentTime(), {}, juce::Time::getCurrentTime(), 1, false), wheel);
+        CHECK (list.shownRows()[0] == top, "the wheel scrolls");
+        fits ("scrolled");
+        Runner p; openProject (p.proc, saveProject (q.proc)); p.settle(); CHECK (loopDifference (p.proc, q.proc, 0) < 1e-6, "the project's own loop is untouched");
+        list.closeButton().click(); CHECK (! list.isVisible(), "Close closes");
+        std::printf ("panel: Old loops list opened, chosen from, emptied into the Trash; nothing in use offered\n");
+        freshHome ("panel2");
+    }
 
     // Zoom menu
     auto& zoom = panel.getZoomMenu();
@@ -826,6 +970,21 @@ static void writeSnapshots (const juce::File& dir)
         r.run (48000 * 5);
         set (r.proc, "recB", 1.0f);
     };
+    // Milestone 2 in use: four playheads on deck A, deck B armed; and the Old loops list
+    {
+        Runner r; busy (r); set (r.proc, "recB", 0.0f); r.run (4096);
+        set (r.proc, "headsA", 1.0f); set (r.proc, "slewA", 0.6f); set (r.proc, "retrigEveryA", 5.0f); set (r.proc, "clockToA", 2.0f); set (r.proc, "quantB", 3.0f); set (r.proc, "monitorB", 1.0f); r.run (1024);
+        for (int k = 0; k < 3; ++k) { r.tap ("retrigA"); r.run (48000 * 3); }
+        set (r.proc, "recB", 1.0f); r.run (1024);
+        shoot (r, "panel-modes.png", 1);
+        for (int k = 0; k < 6; ++k) { set (r.proc, "recA", 1.0f); r.run (4096, 3); set (r.proc, "recA", 0.0f); r.run (4096); saveProject (r.proc); r.settle(); }
+        { Runner o; for (int k = 0; k < 5; ++k) { set (o.proc, "recB", 1.0f); o.run (4096, 5); set (o.proc, "recB", 0.0f); o.run (4096); saveProject (o.proc); o.settle(); } }
+        std::unique_ptr<juce::AudioProcessorEditor> editor (r.proc.createEditor());
+        auto* e = dynamic_cast<KiokuitoAudioProcessorEditor*> (editor.get());
+        e->getOldLoops().open(); r.proc.getLibrary().waitForWrites(); e->getPanel().tickNow(); e->getOldLoops().allButton().click();
+        const auto image = editor->createComponentSnapshot (editor->getLocalBounds(), true, 1.0f);
+        juce::FileOutputStream out (dir.getChildFile ("panel-old-loops.png")); out.setPosition (0); out.truncate(); juce::PNGImageFormat().writeImageToStream (image, out);
+    }
     for (auto [name, zoom] : { std::pair<const char*, int> { "panel-playing.png", 1 }, { "panel-playing-75.png", 0 }, { "panel-playing-200.png", 4 } }) { Runner r; busy (r); shoot (r, name, zoom); }
 }
 

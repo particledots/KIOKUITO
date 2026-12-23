@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.0 — milestone 2 (not yet tested in Logic)
+
+- Monitor (On, When armed, Off), One-shot recording and playing, up to four playheads (all at one speed, or each at its own)
+  with the minus button, Quantise, Rec sync and Retrig every on Logic's grid, a clock from the loop to either deck, Slew.
+- The Old loops list: loop files no open KIOKUITO uses; the ones chosen there are moved to the Trash. A project now
+  remembers which of its copies it has replaced.
+- A loop whose project copy was thrown away in the Finder is written again when the project is saved.
+- REC's lamp blinks while a deck is armed or waits for its line; the older playheads are drawn on the reels.
+- With the new controls at their defaults the sound is the same as in 0.1.0 to the last bit (checked on every build against
+  the engine of 0.1.0 itself). No control was added, renamed or moved.
+
 ## 0.1.0 — milestone 1 (tested in Logic on both Macs, 23 December 2026: works, no issues)
 
 - Two stereo decks: first recording, Overdub, Replace (punch-in), Erase, Retrigger, one level of Undo / Redo for each deck.

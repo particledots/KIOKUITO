@@ -51,6 +51,22 @@ namespace kiokuito
         return -1;
     }
 
+    // ---- slew ----
+    // How long a change of speed takes: at once at the bottom, then 10 ms to 5 s.
+    inline double slewSeconds (float knob)
+    {
+        const double k = std::min (1.0, std::max (0.0, (double) knob));
+        return k <= 0.0 ? 0.0 : 0.01 * std::pow (500.0, k);
+    }
+
+    // ---- quantise ----
+    // The Quantise menu: how many equal parts the loop is divided into (0 = off).
+    inline int quantiseParts (int entry)
+    {
+        const int parts[11] = { 0, 2, 3, 4, 6, 8, 12, 16, 24, 32, 64 };
+        return entry >= 0 && entry < 11 ? parts[entry] : 0;
+    }
+
     // ---- length ----
     // How much of a loop of 'total' seconds plays: from 1 ms to all of it. Finer near the bottom.
     inline constexpr double kShortestSeconds = 0.001;

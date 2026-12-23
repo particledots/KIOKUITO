@@ -14,7 +14,7 @@ KiokuitoAudioProcessor::KiokuitoAudioProcessor()
     {
         for (int c = 0; c < kDeckControls; ++c)
             deckValue[(size_t) d][(size_t) c] = apvts.getRawParameterValue (deckId (d, (DeckControl) c));
-        for (auto c : { dErase, dRetrig, dUndo }) apvts.addParameterListener (deckId (d, c), this);
+        for (auto c : { dErase, dRetrig, dUndo, dHeadOff }) apvts.addParameterListener (deckId (d, c), this);
     }
     auto p = [this] (const char* id) { return apvts.getRawParameterValue (id); };
     auxIn = p (KkParams::auxIn); auxOut = p (KkParams::auxOut); feedAB = p (KkParams::feedAB); feedBA = p (KkParams::feedBA);
@@ -25,6 +25,11 @@ KiokuitoAudioProcessor::KiokuitoAudioProcessor()
         if (const auto chosen = xml->getStringAttribute ("loopFolder"); juce::File::isAbsolutePath (chosen))
             folder = juce::File (chosen);
     library.setFolder (folder.getFullPathName().toStdString());
+    library.toTrash = [] (const std::string& path)
+    {
+        const juce::File f (juce::String::fromUTF8 (path.c_str()));
+        return f.existsAsFile() && (testHome() != juce::File() ? f.moveFileTo (testHome().getChildFile ("Trash " + f.getFileName())) : f.moveToTrash());
+    };
     engine.idle (readParams());
     startTimerHz (20);
 }
@@ -33,7 +38,7 @@ KiokuitoAudioProcessor::~KiokuitoAudioProcessor()
 {
     stopTimer();
     for (int d = 0; d < 2; ++d)
-        for (auto c : { dErase, dRetrig, dUndo }) apvts.removeParameterListener (deckId (d, c), this);
+        for (auto c : { dErase, dRetrig, dUndo, dHeadOff }) apvts.removeParameterListener (deckId (d, c), this);
 }
 
 // ------------------------------------------------------------------------------------------------ controls
@@ -46,7 +51,7 @@ bool KiokuitoAudioProcessor::isMomentary (const juce::String& id)
     return false;
 }
 
-// Erase, Retrigger and Undo act the moment they go on, from the panel or from automation.
+// Erase, Retrigger, Undo and Remove playhead act the moment they go on, from the panel or from automation.
 void KiokuitoAudioProcessor::parameterChanged (const juce::String& id, float value)
 {
     if (value < 0.5f) return;
@@ -55,8 +60,11 @@ void KiokuitoAudioProcessor::parameterChanged (const juce::String& id, float val
         if (id == deckId (d, dErase))       engine.press (d, kiokuito::BtnErase);
         else if (id == deckId (d, dRetrig)) engine.press (d, kiokuito::BtnRetrig);
         else if (id == deckId (d, dUndo))   engine.press (d, kiokuito::BtnUndo);
+        else if (id == deckId (d, dHeadOff)) engine.press (d, kiokuito::BtnHeadOff);
     }
 }
+
+static constexpr std::array<int, 16> clocksPerLoop { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 16, 24, 32, 64 };     // the Clock menu
 
 kiokuito::Params KiokuitoAudioProcessor::readParams() const
 {
@@ -71,6 +79,11 @@ kiokuito::Params KiokuitoAudioProcessor::readParams() const
         k.speed = f (v[dSpeed]);       k.snap = i (v[dSnap]);
         k.start = f (v[dStart]);       k.length = f (v[dLength]);     k.fadeMs = f (v[dFade]);
         k.inLevel = f (v[dInLevel]);   k.dub = f (v[dDub]);           k.outLevel = f (v[dOutLevel]);
+        k.slew = f (v[dSlew]);         k.monitor = i (v[dMonitor]);
+        k.recMode = i (v[dRecMode]);   k.playMode = i (v[dPlayMode]); k.heads = i (v[dHeads]);
+        k.quant = i (v[dQuant]);       k.recSync = i (v[dRecSync]);   k.retrigEvery = i (v[dRetrigEvery]);
+        k.clocks = clocksPerLoop[(size_t) juce::jlimit (0, 15, i (v[dClockDiv]))];
+        k.clockTo = i (v[dClockTo]);
     }
     P.auxIn = f (auxIn); P.auxOut = f (auxOut); P.feedAB = f (feedAB); P.feedBA = f (feedBA);
     P.link = f (link) > 0.5f;
@@ -140,6 +153,17 @@ void KiokuitoAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
             t.known = true;
             t.playing = pos->getIsPlaying();
             if (const auto s = pos->getTimeInSamples()) t.position = *s;
+            const auto quarters = pos->getPpqPosition();
+            const auto tempo = pos->getBpm();
+            if (quarters.hasValue() && tempo.hasValue() && *tempo > 1.0)
+            {
+                t.musical = true;
+                t.quarters = *quarters;
+                t.perMinute = *tempo;
+                if (const auto sig = pos->getTimeSignature(); sig.hasValue() && sig->numerator > 0 && sig->denominator > 0) t.barLength = 4.0 * sig->numerator / sig->denominator;
+                const auto bar = pos->getPpqPositionOfLastBarStart();
+                t.barStart = bar.hasValue() ? *bar : std::floor (t.quarters / t.barLength) * t.barLength;
+            }
         }
     engine.setParams (readParams());
     // A bounce that starts right after the project was opened waits until its loops are there (it may: it is not real time).
@@ -187,6 +211,7 @@ void KiokuitoAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
             for (int i = 0; i < n; ++i) o[i] = 0.5f * (inL[(size_t) i] + inR[(size_t) i]);
         }
         if (t.position >= 0) t.position += n;
+        t.quarters += n * t.perMinute / 60.0 / juce::jmax (1.0, getSampleRate());
         from += n;
     }
     for (int c = 2; c < numOut; ++c) out.clear (c, 0, total);
@@ -270,6 +295,13 @@ void KiokuitoAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
             writeLink (*e, "now", link_.now);
             writeLink (*e, "before", link_.before);
         }
+        // The copies this project no longer uses, for the Old loops list
+        if (const auto ids = library.replacedIds(); ! ids.empty())
+        {
+            juce::StringArray words;
+            for (const auto id : ids) words.add (juce::String::toHexString ((juce::int64) id));
+            xml->createNewChildElement ("OLDLOOPS")->setAttribute ("ids", words.joinIntoString (" "));
+        }
         copyXmlToBinary (*xml, destData);
     }
 }
@@ -287,10 +319,20 @@ void KiokuitoAudioProcessor::setStateInformation (const void* data, int sizeInBy
         xml->removeChildElement (e, true);
         e = next;
     }
+    std::vector<uint64_t> replaced;
+    if (auto* e = xml->getChildByName ("OLDLOOPS"))
+    {
+        for (const auto& w : juce::StringArray::fromTokens (e->getStringAttribute ("ids"), " ", {}))
+            if (const auto id = (uint64_t) w.getHexValue64(); id != 0) replaced.push_back (id);
+        xml->removeChildElement (e, true);
+    }
+    library.addReplaced (replaced);
     auto tree = juce::ValueTree::fromXml (*xml);
     for (auto child : tree)
         if (isMomentary (child["id"].toString())) child.setProperty ("value", 0.0f, nullptr);
+    engine.holdSwitches (true);                                   // (an armed deck must not take this for a press)
     apvts.replaceState (tree);
+    engine.holdSwitches (false);
     if (tree.hasProperty ("zoom")) setZoom ((int) tree["zoom"]);
     for (int d = 0; d < 2; ++d) library.fromProject (d, links[d]);
 }

@@ -30,7 +30,7 @@ juce::String crossText (float v)
 juce::String slewText (float knob)
 {
     if (knob <= 0.0f) return "off";
-    const float s = 0.01f * std::pow (500.0f, knob);              // 10 ms .. 5 s
+    const float s = (float) kiokuito::slewSeconds (knob);         // 10 ms .. 5 s
     return s < 1.0f ? juce::String (juce::roundToInt (s * 1000.0f)) + " ms" : juce::String (s, 2) + " s";
 }
 

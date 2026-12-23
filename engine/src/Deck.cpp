@@ -51,6 +51,17 @@ Deck::Region Deck::wantedRegion() const
     Region r;
     const auto L = tape.length;
     if (L <= 0) return r;
+    if (const int n = quantiseParts (prm.quant); n > 0)
+    {
+        // Equal slices of the loop: Start on a border, Length a whole number of slices
+        auto border = [L, n] (int64_t k) { return (int64_t) std::floor ((double) k * (double) L / n + 0.5); };
+        const auto from = (int64_t) std::min (n - 1.0, std::floor ((double) std::min (1.0f, std::max (0.0f, prm.start)) * n + 0.5));
+        const auto many = (int64_t) std::min ((double) n, std::max (1.0, std::floor (lengthSeconds (prm.length, (double) L / tape.rate) * tape.rate / (double) L * n + 0.5)));
+        r.start = std::min (L - 1, border (from));
+        r.length = many == n ? L : (from + many <= n ? border (from + many) : L + border (from + many - n)) - border (from);
+        r.length = std::min (L, std::max (std::min<int64_t> (L, 32), r.length));
+        return r;
+    }
     r.length = std::min (L, std::max<int64_t> (std::min<int64_t> (L, 32),
                                                (int64_t) std::llround (lengthSeconds (prm.length, (double) L / tape.rate) * tape.rate)));
     r.start = std::min (L - 1, (int64_t) std::floor ((double) std::min (1.0f, std::max (0.0f, prm.start)) * (double) L));
@@ -67,56 +78,62 @@ double Deck::wantedFade (const Region& r) const
     return std::max (1.0, std::floor (f));
 }
 
-void Deck::placeHead (Head& h, double p) const
+void Deck::placeHead (Head& h, double p, double speed) const
 {
     h.region = wantedRegion();
     h.fade = wantedFade (h.region);
     const auto len = (double) h.region.length;
     if (len > 0.0) { p = std::fmod (p, len); if (p < 0.0) p += len; }
     h.p = len > 0.0 ? p : 0.0;
-    h.join = h.p >= h.fade || rate < 0.0;            // (backwards the join is ahead, not behind)
+    h.join = h.p >= h.fade || speed < 0.0;           // (backwards the join is ahead, not behind)
     h.moves = 0;
 }
 
-// Moves the head with a short crossfade from where it was.
-void Deck::jump (double p)
+// Moves a playhead with a short crossfade from where it was.
+void Deck::jump (Player& pl, double p, double speed)
 {
-    old = head;
-    placeHead (head, p);
-    cross = 0.0f;
+    if (&pl == &own) oldRate = rate;
+    pl.old = pl.head;
+    placeHead (pl.head, p, speed);
+    pl.cross = 0.0f;
 }
 
 // ------------------------------------------------------------------------------------------------ playing
 
 // The whole loop as an endless one: u runs on past the end; the join of the recording is crossfaded with the tail.
-void Deck::readLoop (double u, double stride, double fade, float& l, float& r)
+void Deck::readLoop (TapeReader& rd, double u, double stride, double fade, float& l, float& r)
 {
     const auto L = (double) tape.length;
-    if (u < L) { reader.read (tape, u, stride, l, r); return; }
+    if (u < L) { rd.read (tape, u, stride, l, r); return; }
     double v = u - L;
     while (v >= L) v -= L;
-    if (v >= fade || tape.tail < 210) { reader.read (tape, v, stride, l, r); return; }
+    if (v >= fade || tape.tail < 210) { rd.read (tape, v, stride, l, r); return; }
     const float g = 0.5f - 0.5f * std::cos ((float) (kPi * v / fade));
     float al, ar, bl, br;
-    reader.read (tape, L + v, stride, al, ar);
-    reader.read (tape, v, stride, bl, br);
+    rd.read (tape, L + v, stride, al, ar);
+    rd.read (tape, v, stride, bl, br);
     l = al + g * (bl - al);
     r = ar + g * (br - ar);
 }
 
-void Deck::readHead (const Head& h, double stride, float& l, float& r)
+void Deck::readHead (TapeReader& rd, const Head& h, double stride, float& l, float& r, bool bare)
 {
     const double s = (double) h.region.start + h.p;
-    if (! h.join || h.p >= h.fade) { readLoop (s, stride, h.fade, l, r); return; }
+    if (h.p >= (double) h.region.length && h.region.start + h.region.length == tape.length)
+    {
+        rd.read (tape, s, stride, l, r);             // a one-shot pass fading out past the end: the tail alone
+        return;
+    }
+    if (! h.join || h.p >= h.fade || bare) { readLoop (rd, s, stride, h.fade, l, r); return; }
     const float g = 0.5f - 0.5f * std::cos ((float) (kPi * h.p / h.fade));
     float al, ar, bl, br;
-    readLoop (s + (double) h.region.length, stride, h.fade, al, ar);
-    readLoop (s, stride, h.fade, bl, br);
+    readLoop (rd, s + (double) h.region.length, stride, h.fade, al, ar);
+    readLoop (rd, s, stride, h.fade, bl, br);
     l = al + g * (bl - al);
     r = ar + g * (br - ar);
 }
 
-void Deck::moveHead (Head& h, double delta, bool main)
+void Deck::moveHead (Player& pl, Head& h, double delta, bool main)
 {
     const auto len = (double) h.region.length;
     if (len <= 0.0) return;
@@ -134,11 +151,11 @@ void Deck::moveHead (Head& h, double delta, bool main)
         h.p = std::max (h.p, -(double) h.region.start);
     else if (h.p < 0.0)
     {
-        if (! h.join && main && cross < 1.0f) { h.p = 0.0; return; }       // wait for the jump under way to finish
+        if (! h.join && main && pl.cross < 1.0f) { h.p = 0.0; return; }       // wait for the jump under way to finish
         if (! h.join && main)        // backwards out of a fresh start: no crossfade was under way, so jump
         {
-            jump (h.p);
-            old.p = std::max (old.p, -(double) old.region.start);
+            jump (pl, h.p, delta);
+            pl.old.p = std::max (pl.old.p, -(double) pl.old.region.start);
             return;
         }
         while (h.p < 0.0) { h.p += len; h.was1 += len; h.was2 += len; }
@@ -151,6 +168,349 @@ void Deck::moveHead (Head& h, double delta, bool main)
         const double f = wantedFade (h.region);
         if (f != h.fade && h.p >= f) h.fade = f;
     }
+}
+
+// One-shot playing: past the end of the part the head runs on over the tape while it fades out. Returns how far it is past
+// the end when it has just got there, else -1.
+double Deck::moveOnce (Player& pl, double delta)
+{
+    auto& h = pl.head;
+    const auto len = (double) h.region.length;
+    if (len <= 0.0) return -1.0;
+    double passed = -1.0;
+    h.was2 = h.was1;
+    h.was1 = h.p;
+    ++h.moves;
+    h.p += delta;
+    if (! pl.ending)
+    {
+        if (delta > 0.0 ? h.p >= len : delta < 0.0 && h.p < h.fade)
+        {
+            pl.ending = true;
+            pl.left = 1.0f;
+            pl.bare = delta < 0.0 && h.was1 >= h.fade;
+            if (delta > 0.0) h.fade = wantedFade (h.region);
+        }
+        else if (h.p >= h.fade)
+        {
+            h.join = true;
+            const double f = wantedFade (h.region);
+            if (f != h.fade && h.p >= f) h.fade = f;
+        }
+    }
+    if (delta > 0.0 && h.was1 < len && h.p >= len) passed = h.p - len;
+    if (delta < 0.0 && h.was1 >= 0.0 && h.p < 0.0) passed = -h.p;
+    const bool before = h.p < 0.0;
+    if (before) h.p = std::max (h.p, -(double) h.region.start);
+    if (pl.ending)
+    {
+        double step = std::max (std::fabs (delta) / h.fade, 4.0 / host);          // (a stopped tape fades out in a quarter of a second)
+        if (before) step = std::max (step, (double) stepJump);
+        pl.left = std::max (0.0f, pl.left - (float) std::min (step, 1000.0 / host));
+    }
+    return passed;
+}
+
+float Deck::endingGain (const Player& pl) const
+{
+    return pl.ending ? 0.5f - 0.5f * std::cos ((float) kPi * pl.left) : 1.0f;
+}
+
+// The place in a changed playing part that is the same place on the tape.
+double Deck::follow (const Player& pl, const Region& rg) const
+{
+    double at = (double) pl.head.region.start + pl.head.p - (double) rg.start;
+    if (at < 0.0) at += (double) tape.length;
+    if (at >= (double) tape.length) at -= (double) tape.length;
+    return at;
+}
+
+// ------------------------------------------------------------------------------------------------ passes and playheads
+
+Deck::Extra* Deck::freeExtra()
+{
+    for (auto& x : extra) if (! x.live) { x.live = true; ++extras; return &x; }
+    return nullptr;
+}
+
+// Makes an older playhead of the deck's own. 'asItIs' = it goes on at once as it sounds now (the deck's own then starts from
+// silence); otherwise it fades in while the deck's own jump fades out, which together is the sound going on unchanged.
+Deck::Extra* Deck::stash (bool asItIs)
+{
+    if (! asItIs)
+    {
+        int many = 0;
+        Extra* oldest = nullptr;
+        for (auto& x : extra)
+            if (x.live && ! x.leaving && ! x.ending) { ++many; if (oldest == nullptr || x.born < oldest->born) oldest = &x; }
+        if (many >= kMostHeads - 1) oldest->leaving = true;
+    }
+    auto* x = freeExtra();
+    if (x == nullptr) return nullptr;
+    static_cast<Player&> (*x) = own;
+    if (! asItIs) { x->old = x->head; x->cross = 1.0f; x->vol = 0.0f; }
+    x->leaving = false;
+    x->inStep = ! freeSpeeds();
+    x->rate = rate;
+    x->held = freeSpeeds() ? held : rate;
+    x->duck = 1.0f;
+    x->born = births++;
+    return x;
+}
+
+// The older playheads go: at once (nothing is heard), or fading out.
+void Deck::endHeads (bool atOnce)
+{
+    for (auto& x : extra)
+        if (atOnce) x.live = x.leaving = false;
+        else if (x.live) x.leaving = true;
+    if (atOnce) extras = 0;
+}
+
+void Deck::removeOldest()
+{
+    Extra* oldest = nullptr;
+    int many = 0;
+    for (auto& x : extra)
+        if (x.live && ! x.leaving && ! x.ending) { ++many; if (oldest == nullptr || x.born < oldest->born) oldest = &x; }
+    if (oldest != nullptr && many + (resting ? 0 : 1) > 1) oldest->leaving = true;
+}
+
+// The deck's own playhead starts from Start (backwards: from the end of the part), out of silence.
+void Deck::startPass (double late_)
+{
+    if (own.ending && ! resting) stash (true);
+    resting = false;
+    if (freeSpeeds()) { held = rateTarget; if (! dragged) rate = held; }
+    const double gone = late_ * std::fabs (rate * ratio);
+    placeHead (head, gone, rate);
+    if (rate < 0.0 && head.region.length > 0) { head.p = std::max (0.0, (double) head.region.length - 1.0 - gone); head.join = true; }
+    old = head;
+    cross = 1.0f;
+    own.vol = 0.0f;
+    own.ending = own.bare = false;
+    own.left = 1.0f;
+    passTold = false;
+}
+
+// Where a one-shot deck waits for Retrigger.
+void Deck::park()
+{
+    placeHead (head, 0.0, 1.0);
+    if (rate < 0.0) head.p = (double) head.region.length - 1.0;
+    old = head;
+    cross = 1.0f;
+}
+
+void Deck::trigger (double samplesAgo)
+{
+    if (state == First || tape.empty()) return;
+    if (paused && playGate <= 0.0f) { adoptTape (true); gate = 0.0f; paused = false; return; }
+    paused = false;
+    if (jumpWaiting) return;
+    jumpWaiting = timed = true;
+    late = samplesAgo;
+}
+
+// Retrigger. False: no playhead is free this instant, ask again.
+bool Deck::retrigger()
+{
+    const double due = timed ? late : 0.0;
+    if (alone) endHeads (false);
+    if (resting || own.ending) { startPass (due); return true; }
+    if (timed)
+    {
+        // A loop that comes round just as the grid or a clock retriggers it is there already: its own join is better than a jump
+        const auto rg = wantedRegion();
+        const auto len = (double) rg.length;
+        const double gone = std::fmod (due * std::fabs (rate * ratio), std::max (1.0, len)), there = rate < 0.0 ? len - 1.0 - gone : gone;
+        double off = std::fabs (head.p - there);
+        off = std::min (off, len - off);
+        if (rg == head.region && off < std::min (0.0005 * tape.rate, 0.05 * len)) return true;
+    }
+    if (prm.heads != OneHead && ! alone && stash (false) == nullptr) return false;
+    if (freeSpeeds())
+    {
+        const double was = rate;
+        held = rateTarget;
+        if (! dragged) rate = held;
+        jump (own, 0.0, rate);
+        oldRate = was;
+    }
+    else jump (own, 0.0, rate);
+    if (rate < 0.0) { head.p = (double) head.region.length - 1.0; head.join = true; }
+    if (due > 0.0)
+    {
+        const double gone = std::min (due * std::fabs (rate * ratio), (double) head.region.length - 1.0);
+        if (rate < 0.0) head.p = std::max (0.0, head.p - gone);
+        else { head.p = gone; head.join = head.p >= head.fade; }
+    }
+    passTold = false;
+    return true;
+}
+
+// The older playheads, added to what the deck's own plays.
+void Deck::playExtras (float& l, float& r)
+{
+    const auto rg = wantedRegion();
+    for (auto& x : extra)
+    {
+        if (! x.live) continue;
+        if (x.inStep) x.rate = rate;
+        else
+        {
+            const double goal = dragged ? (double) dragRate : freeSpeeds() ? x.held : rate;
+            x.rate += (dragged ? glideDrag : glideRate) * (goal - x.rate);
+            if (std::fabs (goal - x.rate) < 1.0e-6) { x.rate = goal; if (! freeSpeeds()) x.inStep = true; }
+        }
+        const double delta = x.rate * ratio, stride = std::fabs (delta);
+        if (x.cross >= 1.0f && ! x.ending && ! (rg == x.head.region)) jump (x, follow (x, rg), x.rate);
+        float a, b;
+        readHead (x.reader, x.head, stride, a, b, x.bare);
+        if (x.cross < 1.0f)
+        {
+            float c, d;
+            readHead (x.reader, x.old, stride, c, d);
+            a = c + x.cross * (a - c);
+            b = d + x.cross * (b - d);
+        }
+        // Where the recording head is, new sound meets old. A playhead that passes there at another speed would click.
+        float clear = 1.0f;
+        if (state == Over && ! x.inStep && x.rate != rate)
+        {
+            const auto L = (double) tape.length;
+            double off = std::fabs (std::fmod ((double) (x.head.region.start - head.region.start) + x.head.p - head.p, L));
+            off = std::min (off, L - off);
+            const double width = std::fabs (x.rate - rate) * ratio * 0.004 * host;
+            const double room = 2.0 * (double) TapeReader::reach (std::max (stride, std::fabs (rate * ratio)));
+            clear = (float) std::min (1.0, std::max (0.0, (off - room) / std::max (1.0, width)));
+        }
+        x.duck += std::min (stepJump, std::max (-stepJump, clear - x.duck));
+        const float g = x.vol * endingGain (x) * x.duck;
+        l += g * a;
+        r += g * b;
+
+        if (once() || x.ending) moveOnce (x, delta);
+        else moveHead (x, x.head, delta, true);
+        if (x.cross < 1.0f)
+        {
+            moveHead (x, x.old, delta, false);
+            x.cross = std::min (1.0f, x.cross + stepJump);
+        }
+        x.vol = x.leaving ? std::max (0.0f, x.vol - stepJump) : std::min (1.0f, x.vol + stepJump);
+        if ((x.leaving && x.vol <= 0.0f) || (x.ending && x.left <= 0.0f)) { x.live = false; --extras; }
+    }
+}
+
+// The clock: the newest playhead passing the borders of equal slices of the playing part, the last being its end.
+void Deck::watchClock (double before, double delta, double passed)
+{
+    const auto len = (double) head.region.length;
+    const double step = std::fabs (delta);
+    if (step <= 0.0 || len <= 0.0) return;
+    if (passed < 0.0 && ! own.ending && (delta > 0.0 ? head.p < before : head.p > before))
+        passed = delta > 0.0 ? head.p : len - head.p;                             // it went round
+    if (passed >= 0.0)
+    {
+        if (! passTold) tellClock (passed / step);
+        passTold = once() && own.ending;
+        return;
+    }
+    const double a = delta > 0.0 ? before : len - before, b = delta > 0.0 ? head.p : len - head.p;
+    const double k = std::floor ((b + 0.5) * prm.clocks / len);
+    if (k < 1.0 || k >= prm.clocks) return;
+    const double border = std::floor (k * len / prm.clocks + 0.5);
+    if (a < border && b >= border) tellClock ((b - border) / step);
+}
+
+// ------------------------------------------------------------------------------------------------ the Rec switch
+
+// Without Monitor's "When armed" the switch says it all: on = record, off = stop. With it every change of the switch counts
+// as one press: arm, record, stop. Rec sync makes a start or a stop wait for Logic's next line.
+void Deck::recSwitch()
+{
+    const bool arming = prm.monitor == MonitorArmed;
+    if (! arming && armed)
+    {
+        const bool only = state == Idle && ! waitStart;
+        armed = false;
+        if (only && prm.rec) recordStopped = true;
+    }
+    if (edit == 0 && prm.rec != recSeen)
+    {
+        recSeen = prm.rec;
+        const bool ours = ignoreNext && ! recSeen;                               // the plugin put the switch back
+        ignoreNext = false;
+        if (ours && arming) {}
+        else if (! arming) { if (recSeen) askStart(); else askStop(); }
+        else if (state != Idle) { if (waitStop) waitStop = false; else askStop(); }
+        else if (waitStart) waitStart = false;                                   // back to armed
+        else if (armed) askStart();
+        else armed = true;
+    }
+    if (edit == 0)
+    {
+        if (waitStart && (onLine || prm.recSync == 0 || ! (songRolls || songStopped))) { waitStart = false; begin(); }
+        else if (waitStop && (onLine || prm.recSync == 0 || ! songRolls))
+        {
+            waitStop = false;
+            if (state == First) stopRecording (true);
+            ended();
+        }
+    }
+    onLine = false;
+}
+
+void Deck::askStart()
+{
+    if (state == Idle) waitStart = true;
+    else { waitStop = false; if (state == Over) wantRec = true; }
+}
+
+void Deck::askStop()
+{
+    if (waitStart) waitStart = false;
+    else if (state == First || (state == Over && wantRec)) waitStop = true;
+}
+
+void Deck::begin()
+{
+    if (state != Idle) return;
+    if (! tape.empty() && (resting || own.ending)) startPass();
+    passLeft = prm.recMode == OneShot && ! tape.empty() ? (double) wantedRegion().length : 0.0;
+    startRecording();
+    wantRec = true;
+}
+
+// Recording is over (or fading out). With "When armed" the switch is put back, so the next press arms again.
+void Deck::ended()
+{
+    wantRec = waitStop = false;
+    if (prm.monitor == MonitorArmed && prm.rec) { recordStopped = true; ignoreNext = true; }
+    armed = false;
+}
+
+void Deck::settleSwitch()
+{
+    if (prm.monitor != MonitorArmed && ! armed) return;
+    recSeen = prm.rec;
+    ignoreNext = false;
+    if (state != Idle) waitStop = true;
+    else armed = waitStart = false;
+}
+
+void Deck::copySwitch (const Deck& other)
+{
+    if ((prm.monitor != MonitorArmed && ! armed) || state != Idle || other.state != Idle) return;
+    recSeen = prm.rec;
+    ignoreNext = other.ignoreNext;
+    armed = other.armed;
+    waitStart = other.waitStart;
+}
+
+bool Deck::lets() const
+{
+    return prm.monitor == MonitorOn || (prm.monitor == MonitorArmed && (armed || waitStart || state != Idle));
 }
 
 // ------------------------------------------------------------------------------------------------ recording
@@ -304,6 +664,7 @@ void Deck::stopRecording (bool withTail)
     }
     else if (state == Over && ! withTail)
     {
+        wantRec = false;
         flush (-1.0);
         measureLast();
         recGain = 0.0f;
@@ -350,12 +711,23 @@ void Deck::finishTail()
 void Deck::adoptTape (bool fromStart)
 {
     ratio = tape.empty() ? 1.0 : tape.rate / host;
-    placeHead (head, fromStart ? 0.0 : head.p);
+    if (fromStart && freeSpeeds()) { held = rateTarget; if (! dragged) rate = held; }
+    placeHead (head, fromStart ? 0.0 : head.p, rate);
     if (fromStart && rate < 0.0 && head.region.length > 0) { head.p = (double) head.region.length - 1.0; head.join = true; }
     old = head;
     cross = 1.0f;
-    jumpWaiting = false;
+    jumpWaiting = timed = alone = false;
     lastSlice[0] = lastSlice[1] = -1;
+    // (it is silent here)
+    if (fromStart || tape.empty()) resting = false;
+    else if (own.ending) resting = true;
+    own.vol = own.left = 1.0f;
+    own.ending = own.bare = false;
+    passTold = false;
+    if (fromStart || tape.empty()) endHeads (true);
+    else
+        for (auto& x : extra)
+            if (x.live) { placeHead (x.head, x.head.p, x.rate); x.old = x.head; x.cross = 1.0f; }
 }
 
 void Deck::applyEdit (int what)
@@ -378,6 +750,7 @@ void Deck::applyEdit (int what)
         loading = nullptr;
     }
     adoptTape (was || what == kEditLoad);
+    if (once() && (was || what == kEditLoad)) resting = ! tape.empty();         // a one-shot loop waits for Retrigger
     pictureAt = 0;
 }
 
@@ -385,17 +758,29 @@ void Deck::restart()
 {
     paused = false;
     if (state == First) return;
-    rate = rateTarget;
-    if (state == Over) { jumpWaiting = true; return; }
+    rate = held = rateTarget;
+    timed = false;
+    if (state == Over) { jumpWaiting = alone = true; return; }
     if (tape.empty()) { playGate = 1.0f; return; }
     const bool silent = playGate <= 0.0f;
     if (silent) { adoptTape (true); playGate = 1.0f; gate = 0.0f; }
-    else jumpWaiting = true;
+    else if (! once()) jumpWaiting = alone = true;
+    if (once())                                      // one-shot: Logic's Play alone starts nothing
+    {
+        if (! silent)
+        {
+            if (! resting) stash (true);
+            endHeads (false);
+        }
+        jumpWaiting = false;
+        resting = true;
+        own.ending = false;
+    }
 }
 
 void Deck::pause()
 {
-    if (state != Idle) { recordStopped = true; if (state == First) stopRecording (false); else recCancel = true; }
+    if (state != Idle) { recordStopped = true; if (state == First) stopRecording (false); ended(); }
     finishTail();                                    // (what comes next is not the rest of this loop)
     paused = true;
 }
@@ -406,13 +791,50 @@ bool Deck::alignTo (const Deck& other)
 {
     if (tape.empty() || other.tape.empty() || state == First || other.state == First || jumpWaiting) return true;
     if (cross < 1.0f || other.cross < 1.0f) return false;                // one jump at a time: try again next sample
+    if (extras > 0 || other.extras > 0 || resting || other.resting || own.ending || other.own.ending || freeSpeeds()) { followHeads (other); return true; }
     rate = other.rate;
     const auto rg = wantedRegion();
     const bool equal = rg.length == other.head.region.length;
     if (equal && rg == head.region && head.p == other.head.p) return true;
     const double share = other.head.region.length > 0 ? other.head.p / (double) other.head.region.length : 0.0;
-    jump (equal ? other.head.p : share * (double) rg.length);            // from here on the two run in step to the sample
+    jump (own, equal ? other.head.p : share * (double) rg.length, rate); // from here on the two run in step to the sample
     return true;
+}
+
+// The same with several playheads, or one-shot: takes over the other deck's, fading its own out.
+void Deck::followHeads (const Deck& other)
+{
+    if (! resting) stash (true);
+    endHeads (false);
+    own.ending = false;
+    resting = true;
+    const auto rg = wantedRegion();
+    auto place = [&] (Head& h, const Head& from, double speed)
+    {
+        const double part = from.region.length > 0 ? from.p / (double) from.region.length : 0.0;
+        placeHead (h, rg.length == from.region.length ? from.p : part * (double) rg.length, speed);
+        h.join = from.join;
+    };
+    for (const auto& x : other.extra)
+        if (x.live && ! x.leaving && ! x.ending)
+            if (auto* mine = freeExtra())
+            {
+                static_cast<Player&> (*mine) = Player();
+                place (mine->head, x.head, x.rate);
+                mine->old = mine->head;
+                mine->vol = 0.0f;
+                mine->rate = x.rate;
+                mine->held = x.held;
+                mine->inStep = x.inStep;
+                mine->leaving = false;
+                mine->duck = 1.0f;
+                mine->born = births++;
+            }
+    if (! other.resting && ! other.own.ending) startPass();
+    rate = other.rate;
+    held = other.held;
+    if (! resting) place (head, other.head, rate);
+    old = head;
 }
 
 // ------------------------------------------------------------------------------------------------ one sample
@@ -424,13 +846,14 @@ void Deck::tick (float inL, float inR, float& outL, float& outR)
     // Buttons and loads, one at a time: fade out, do it, fade in.
     if (edit == 0 && (pressed != 0 || loading != nullptr))
     {
-        if (pressed & BtnRetrig)
+        if (pressed & BtnHeadOff) { pressed &= ~BtnHeadOff; removeOldest(); }
+        else if (pressed & BtnRetrig)
         {
             pressed &= ~BtnRetrig;
             if (state != First && ! tape.empty())
             {
                 if (paused && playGate <= 0.0f) { adoptTape (true); gate = 0.0f; }
-                else jumpWaiting = true;
+                else { jumpWaiting = true; timed = false; }
                 paused = false;
             }
         }
@@ -438,9 +861,11 @@ void Deck::tick (float inL, float inR, float& outL, float& outR)
         {
             const int what = pressed & BtnErase ? BtnErase : pressed & BtnUndo ? BtnUndo : kEditLoad;
             pressed &= ~what;
-            if (state == First) { stopRecording (false); recordStopped = true; }
-            else if (state == Over) recordStopped = true;
-            if (! (what == BtnUndo && ! undoValid) && ! (what == BtnErase && tape.empty())) edit = what;
+            const bool disarm = what == BtnErase && state == Idle && (armed || (waitStart && prm.monitor == MonitorArmed));
+            if (state == First) { stopRecording (false); recordStopped = true; ended(); }
+            else if (state == Over) { recordStopped = true; ended(); }
+            if (disarm) { waitStart = false; ended(); }          // armed: Erase disarms and erases nothing
+            else if (! (what == BtnUndo && ! undoValid) && ! (what == BtnErase && tape.empty())) edit = what;
         }
     }
     if (edit != 0)
@@ -457,28 +882,41 @@ void Deck::tick (float inL, float inR, float& outL, float& outR)
     else
         gate = std::min (1.0f, gate + stepGate);
 
-    // The Rec switch
-    if (edit == 0 && prm.rec != recSeen)
-    {
-        recSeen = prm.rec;
-        if (recSeen) recCancel = false;
-        if (recSeen && state == Idle) startRecording();
-        else if (! recSeen && state == First) stopRecording (true);
-    }
+    recSwitch();
 
     // Speed
-    if (dragged) rate += glideDrag * ((double) dragRate - rate);
+    const bool ownSpeed = freeSpeeds() && ! tape.empty() && state != First;
+    if (dragged) { rate += glideDrag * ((double) dragRate - rate); slewing = false; }
+    else if (prm.slew > 0.0f && ! ownSpeed)
+    {
+        if (! slewing || slewGoal != rateTarget || slewKnob != prm.slew)         // on its way there in a straight line
+        {
+            slewing = true;
+            slewGoal = rateTarget;
+            slewKnob = prm.slew;
+            slewStep = (slewGoal - rate) / (slewSeconds (prm.slew) * host);
+        }
+        if (rate != slewGoal)
+        {
+            rate += slewStep;
+            if (slewStep >= 0.0 ? rate >= slewGoal : rate <= slewGoal) rate = slewGoal;
+        }
+    }
     else
     {
-        rate += glideRate * (rateTarget - rate);
-        if (std::fabs (rateTarget - rate) < 1.0e-6) rate = rateTarget;
+        const float goal = ownSpeed ? (float) held : rateTarget;
+        rate += glideRate * (goal - rate);
+        if (std::fabs (goal - rate) < 1.0e-6) rate = goal;
+        slewing = false;
     }
+    if (freeSpeeds() && state == Over) filterRate += glideRate * (rate - filterRate);
+    else filterRate = rate;
 
     const bool taping = state != Idle || tailLeft > 0;
     if (taping)
     {
         // Recording slower than original speed skips input samples: take out first what the skipped ones would fold back.
-        const float stride = (float) std::fabs (rate * ratio);
+        const float stride = (float) std::fabs (filterRate * ratio);
         float x[2] = { inL, inR };
         const float mix = std::min (1.0f, std::max (0.0f, (1.0f - stride) * 20.0f));
         if (mix > 0.0f)
@@ -533,6 +971,7 @@ void Deck::tick (float inL, float inR, float& outL, float& outR)
             {
                 recordStopped = true;                // the tape is full: the loop closes and plays
                 stopRecording (true);
+                ended();
             }
             return;
         }
@@ -544,67 +983,113 @@ void Deck::tick (float inL, float inR, float& outL, float& outR)
     playGate = paused && state != Over ? std::max (0.0f, playGate - stepGate) : std::min (1.0f, playGate + stepGate);
     if (paused && playGate <= 0.0f) return;
 
-    // A moved Start or Length, or Retrigger: a crossfade to the new place, one at a time
-    if (cross >= 1.0f)
+    // Play mode or Heads were changed
+    if (prm.playMode != lastMode) { lastMode = prm.playMode; if (! once() && (resting || own.ending)) startPass(); }
+    if (prm.heads != lastHeads)
     {
-        if (jumpWaiting)
-        {
-            jumpWaiting = false;
-            jump (0.0);
-            if (rate < 0.0) { head.p = (double) head.region.length - 1.0; head.join = true; }
-        }
-        else
-        {
-            const auto rg = wantedRegion();
-            if (! (rg == head.region))
-            {
-                double at = (double) head.region.start + head.p - (double) rg.start;      // the same place on the tape
-                if (at < 0.0) at += (double) tape.length;
-                if (at >= (double) tape.length) at -= (double) tape.length;
-                jump (at);
-            }
-        }
+        if (prm.heads == OneHead) endHeads (false);
+        if (prm.heads == FourFree) { held = rateTarget; for (auto& x : extra) { x.inStep = false; x.held = held; } }
+        lastHeads = prm.heads;
     }
 
-    const double delta = rate * ratio, stride = std::fabs (delta);
-
-    readHead (head, stride, outL, outR);
-    if (cross < 1.0f)
+    // Retrigger, or a moved Start or Length: a crossfade to the new place, one at a time
+    if (resting || (cross >= 1.0f && own.vol >= 1.0f))
     {
-        float l, r;
-        readHead (old, stride, l, r);
-        outL = l + cross * (outL - l);
-        outR = r + cross * (outR - r);
+        if (jumpWaiting) { if (retrigger()) jumpWaiting = timed = alone = false; }
+        else if (! own.ending)
+        {
+            const auto rg = wantedRegion();
+            if (! (rg == head.region)) { if (resting) park(); else jump (own, follow (own, rg), rate); }     // (the same place on the tape)
+        }
+    }
+    if (jumpWaiting) late += 1.0;
+
+    const double delta = rate * ratio, stride = std::fabs (delta);
+    const double oldDelta = freeSpeeds() ? oldRate * ratio : delta;
+    const bool silentHead = resting;
+
+    if (! silentHead)
+    {
+        readHead (reader, head, stride, outL, outR, own.bare);
+        if (cross < 1.0f)
+        {
+            float l, r;
+            readHead (freeSpeeds() ? second : reader, old, std::fabs (oldDelta), l, r);
+            outL = l + cross * (outL - l);
+            outR = r + cross * (outR - r);
+        }
+        if (own.vol < 1.0f || own.ending)
+        {
+            const float v = own.vol * endingGain (own);
+            outL *= v;
+            outR *= v;
+        }
     }
 
     if (state == Over)
     {
         const float target = prm.recStyle == Replace ? 0.0f : prm.dub;
         keep = std::fabs (target - keep) < 1.0e-4f ? target : keep + glideKeep * (target - keep);
-        const bool ending = ! prm.rec || edit != 0 || recCancel;
+        const bool ending = ! wantRec || edit != 0;
         if (edit == 0) recGain = ending ? std::max (0.0f, recGain - stepRec) : std::min (1.0f, recGain + stepRec);
         writeHead (head, recGain * cross);
         if (cross < 1.0f) writeHead (old, recGain * (1.0f - cross));
         flush ((double) TapeReader::reach (stride) + 1.0);
         if (ending && recGain <= 0.0f && edit == 0) stopRecording (false);
-        if (outOfMemory.load (std::memory_order_relaxed)) { recordStopped = true; stopRecording (false); }
+        if (outOfMemory.load (std::memory_order_relaxed)) { recordStopped = true; stopRecording (false); ended(); }
     }
     // While Replace is taking the old sound's place it is not heard
     const float wantHeard = state == Over && prm.recStyle == Replace ? 1.0f - recGain : 1.0f;
     heard += std::min (stepRec, std::max (-stepRec, wantHeard - heard));
 
-    const float g = gate * playGate * heard;
-    outL *= g;
-    outR *= g;
-
-    moveHead (head, delta, true);
-    if (cross < 1.0f)
+    if (extras > 0 || limiting > 0.0f)
     {
-        moveHead (old, delta, false);
-        cross = std::min (1.0f, cross + stepJump);
+        outL *= heard;                               // (the others go on while Replace silences the recording head)
+        outR *= heard;
+        const bool several = extras > 0 && prm.heads != OneHead;
+        playExtras (outL, outR);
+        limiting = several ? std::min (1.0f, limiting + stepJump) : std::max (0.0f, limiting - stepJump);
+        outL += limiting * (tapeLimit (0.0f, outL) - outL);
+        outR += limiting * (tapeLimit (0.0f, outR) - outR);
+        outL *= gate * playGate;
+        outR *= gate * playGate;
+    }
+    else
+    {
+        const float g = gate * playGate * heard;
+        outL *= g;
+        outR *= g;
+    }
+
+    if (! silentHead)
+    {
+        const double before = head.p;
+        double passed = -1.0;
+        if ((once() && state != Over) || own.ending) passed = moveOnce (own, delta);
+        else moveHead (own, head, delta, true);
+        if (cross < 1.0f)
+        {
+            moveHead (own, old, oldDelta, false);
+            cross = std::min (1.0f, cross + stepJump);
+        }
+        if (own.vol < 1.0f) own.vol = std::min (1.0f, own.vol + stepJump);
+        if (prm.clockTo != ClockOff) watchClock (before, delta, passed);
+        if (state == Over && passLeft > 0.0 && wantRec)
+        {
+            passLeft -= stride;
+            if (passLeft <= 1.0e-6) { recordStopped = true; ended(); }           // one-shot recording: once round is enough
+        }
+        if (own.ending && own.left <= 0.0f)
+        {
+            if (prm.clockTo != ClockOff && ! passTold) tellClock (0.0);
+            passTold = true;
+            own.ending = own.bare = false;
+            resting = true;
+            park();
+        }
     }
     odo += stride;
-    turned += rate / host;
+    if (! silentHead || extras > 0) turned += rate / host;
 }
 
 // ------------------------------------------------------------------------------------------------ for the panel
@@ -642,7 +1127,7 @@ void Deck::publish()
     if (state == First) s = DeckView::RecordingFirst;
     else if (! tape.empty())
         s = state == Over ? (prm.recStyle == Replace ? DeckView::Replacing : DeckView::Overdubbing)
-                          : paused ? DeckView::Paused : DeckView::Playing;
+                          : paused ? DeckView::Paused : resting && extras == 0 ? DeckView::Resting : DeckView::Playing;
     view.state.store (s, relaxed);
     const double r = tape.rate > 0.0 ? tape.rate : host;
     if (state == First)
@@ -662,6 +1147,25 @@ void Deck::publish()
         view.startSeconds.store ((double) rg.start / r, relaxed);
         view.lengthSeconds.store ((double) rg.length / r, relaxed);
     }
+    view.waiting.store (waitStart ? (songStopped ? DeckView::ForPlay : DeckView::ForLine) : waitStop ? DeckView::ForLineToStop
+                        : armed && state == Idle ? DeckView::Armed : DeckView::Nothing, relaxed);
+    {
+        // The playheads: the newest first
+        int n = 0;
+        auto show = [&] (const Head& h)
+        {
+            double at = (double) h.region.start + h.p;
+            while (tape.length > 0 && at >= (double) tape.length) at -= (double) tape.length;
+            if (n < kMostHeads) view.headAt[n++].store (std::max (0.0, at) / r, relaxed);
+        };
+        if (state != First && ! tape.empty())
+        {
+            if (! resting) show (head);
+            for (const auto& x : extra) if (x.live && ! x.leaving && (! x.ending || prm.heads != OneHead)) show (x.head);
+            if (n == 0) show (head);
+        }
+        view.heads.store (std::max (1, n), relaxed);
+    }
     view.speed.store (paused ? 0.0f : (float) rate, relaxed);
     view.turned.store (turned, relaxed);
     view.undo.store (! undoValid ? 0 : undoIsRedo ? 2 : 1, relaxed);
@@ -672,17 +1176,25 @@ void Deck::endBlock() { updatePicture (4); publish(); }
 
 void Deck::idle()
 {
+    if (pressed & BtnHeadOff) { pressed &= ~BtnHeadOff; removeOldest(); }
+    if ((pressed & BtnErase) != 0 && state == Idle && (armed || (waitStart && prm.monitor == MonitorArmed)))
+    {
+        pressed &= ~BtnErase;                        // armed: Erase disarms and erases nothing
+        waitStart = false;
+        ended();
+    }
     if (pressed & BtnRetrig) { pressed &= ~BtnRetrig; if (state != First && ! tape.empty()) adoptTape (true); }
     while ((pressed & (BtnErase | BtnUndo)) != 0 || loading != nullptr)
     {
-        if (state != Idle) { stopRecording (false); recordStopped = true; }
+        if (state != Idle) { stopRecording (false); recordStopped = true; ended(); }
         const int what = pressed & BtnErase ? BtnErase : pressed & BtnUndo ? BtnUndo : kEditLoad;
         pressed &= ~what;
         applyEdit (what);
         edit = 0;
         gate = 0.0f;
     }
-    if (state != First) placeHead (head, head.p);
+    if (own.ending) { own.ending = own.bare = false; resting = true; }
+    if (state != First) placeHead (head, head.p, rate);
     old = head;
     cross = 1.0f;
     updatePicture (kPictureBars);

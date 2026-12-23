@@ -16,8 +16,24 @@ void Engine::prepare (double sampleRate)
     rate = sampleRate;
     glide = 1.0 - std::exp (-1.0 / (0.008 * rate));
     for (auto& d : decks) d.prepare (rate);
+    for (int d = 0; d < 2; ++d) { recGrid[d].reset(); retrigGrid[d].reset(); }
     first = true;
     freshStart = true;
+}
+
+// How loud the track itself is heard. Once, however many decks it goes through; not at all through a deck whose Monitor
+// is closed.
+float Engine::dryTarget() const
+{
+    float sum = 0.0f, t = 0.0f;
+    for (int d = 0; d < 2; ++d)
+    {
+        const auto& k = prm.deck[linked ? 0 : d];
+        const float share = crossGain (prm.auxIn, d) * crossGain (prm.auxOut, d) * (letThrough[d] ? 1.0f : 0.0f);
+        sum += share;
+        t += share * inputGain (k.inLevel) * outputGain (k.outLevel);
+    }
+    return t / std::max (1.0f, sum);
 }
 
 // Takes the control values for this block: Link, the levels, the feeds.
@@ -25,7 +41,7 @@ void Engine::passOn (const Params& p)
 {
     prm = p;
     if (decks[0].empty() && decks[1].empty()) maxNow = p.maxMinutes <= 3 ? 3 : 5;
-    const bool joined = p.link && ! linked;
+    const bool joined = p.link && ! linked, parted = ! p.link && linked;
     linked = p.link;
     const DeckParams* use[2] = { &p.deck[0], p.link ? &p.deck[0] : &p.deck[1] };
     for (int d = 0; d < 2; ++d)
@@ -35,19 +51,19 @@ void Engine::passOn (const Params& p)
         decks[d].setDrag (dragHeld[src].load(), dragRate[src].load());
     }
     aligning = joined || (aligning && linked);
+    if (joined) decks[1].copySwitch (decks[0]);
+    if (parted) decks[1].settleSwitch();
+    int once = 1;
+    if (settle.compare_exchange_strong (once, 0) || once == 2) for (auto& d : decks) d.settleSwitch();
 
-    float share[2], sum = 0.0f, dryT = 0.0f;
     for (int d = 0; d < 2; ++d)
     {
-        const float x = crossGain (p.auxIn, d), y = crossGain (p.auxOut, d);
-        in_[d].t = x * inputGain (use[d]->inLevel);
+        in_[d].t = crossGain (p.auxIn, d) * inputGain (use[d]->inLevel);
         out_[d].t = outputGain (use[d]->outLevel);
-        cross_[d].t = y;
-        share[d] = x * y;
-        sum += share[d];
-        dryT += share[d] * inputGain (use[d]->inLevel) * out_[d].t;
+        cross_[d].t = crossGain (p.auxOut, d);
+        letThrough[d] = decks[d].lets();
     }
-    dry.t = dryT / std::max (1.0f, sum);              // the track is heard once, however many decks it goes through
+    dry.t = dryTarget();
     feed[0].t = p.feedBA;                             // into deck A
     feed[1].t = p.feedAB;
     if (first)
@@ -98,8 +114,22 @@ void Engine::process (const float* inL, const float* inR, float* outL, float* ou
     if (t.known) { wasPlaying = t.playing; transportSeen = true; }
     freshStart = false;
 
+    const bool rolls = t.known && t.playing && t.musical;
+    for (int d = 0; d < 2; ++d)
+    {
+        const auto& k = prm.deck[linked ? 0 : d];
+        decks[d].setSong (rolls, t.known && ! t.playing);
+        recGrid[d].begin (k.recSync, t, rate, n);
+        retrigGrid[d].begin (k.retrigEvery, t, rate, n);
+    }
+
     for (int i = 0; i < n; ++i)
     {
+        for (int d = 0; d < 2; ++d)
+        {
+            if (retrigGrid[d].hit (i)) decks[d].trigger (0.0);
+            if (recGrid[d].hit (i)) decks[d].line();
+        }
         float l = inL[i], r = inR != nullptr ? inR[i] : l;
         if (! std::isfinite (l)) l = 0.0f;
         if (! std::isfinite (r)) r = 0.0f;
@@ -114,6 +144,15 @@ void Engine::process (const float* inL, const float* inR, float* outL, float* ou
             decks[k].tick (g * l + f * before[1 - k][0], g * r + f * before[1 - k][1], loop[k][0], loop[k][1]);
             sl += y * o[k] * loop[k][0];
             sr += y * o[k] * loop[k][1];
+        }
+        // The clocks, and Monitor opening or closing: from the next sample on
+        double late = 0.0;
+        for (int d = 0; d < 2; ++d)
+            if (decks[d].takeClock (late)) decks[prm.deck[linked ? 0 : d].clockTo == ClockOther ? 1 - d : d].trigger (late);
+        if (decks[0].lets() != letThrough[0] || decks[1].lets() != letThrough[1])
+        {
+            for (int d = 0; d < 2; ++d) letThrough[d] = decks[d].lets();
+            dry.t = dryTarget();
         }
         outL[i] = sl;
         if (outR != nullptr) outR[i] = sr;

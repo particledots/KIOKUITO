@@ -4,19 +4,20 @@
 // What is heard: the track itself (once, never doubled, whichever decks it goes to) plus both loops through the Output
 // crossfader. What a deck records: its share of the track, plus the other deck's LOOP turned up by Feed. The feed takes
 // the loop off the other tape, never the live signal, so there is no path that can howl; layers that pile up between the
-// decks are held below full scale on the tape.
+// decks are held below full scale on the tape. Monitor can close the track's way through a deck.
+//
+// Logic's grid (Rec sync, Retrig every) and the decks' clocks are worked out here, to the sample.
 
 #pragma once
 
 #include "Deck.h"
+#include "Grid.h"
 
 #include <chrono>
 #include <memory>
 
 namespace kiokuito
 {
-    struct Transport { bool known = false, playing = false; int64_t position = -1; };     // position: samples into the song, -1 = not told
-
     class Engine
     {
     public:
@@ -34,6 +35,9 @@ namespace kiokuito
         const DeckView& view (int deck) const { return decks[deck].view; }
         bool takeRecordStopped (int deck) { return decks[deck].recordStopped.exchange (false); }
         bool takeOutOfMemory() { const bool a = decks[0].outOfMemory.exchange (false), b = decks[1].outOfMemory.exchange (false); return a || b; }
+        // A project is being opened: its Rec switches are set, not pressed. Hold before the controls change, let go after.
+        void holdSwitches (bool on) { settle.store (on ? 2 : 1); }
+        void settleSwitches() { holdSwitches (false); }
         uint64_t newStamp() { return stamps.fetch_add (1); }
 
         // The loop on a deck at this instant (null when it is empty). Works whether audio is running or not.
@@ -56,6 +60,7 @@ namespace kiokuito
         };
         void serve();                                     // snapshots and loads asked for by other threads (audio role)
         void passOn (const Params&);
+        float dryTarget() const;
         static int64_t nowMs() { return std::chrono::duration_cast<std::chrono::milliseconds> (std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
         std::atomic<uint64_t> stamps { 1 };
@@ -76,6 +81,10 @@ namespace kiokuito
         std::atomic<Shot*> wanted[2] { { nullptr }, { nullptr } };
         std::atomic<Shot*> incoming[2] { { nullptr }, { nullptr } };
         std::shared_ptr<Shot> held[2], heldBefore[2];     // loads, kept alive until the deck has taken them
+
+        GridWatch recGrid[2], retrigGrid[2];
+        std::atomic<int> settle { 0 };                   // 2: at every block, 1: once more
+        bool letThrough[2] { true, true };
 
         double rate = 48000.0;
         double glide = 0.01;

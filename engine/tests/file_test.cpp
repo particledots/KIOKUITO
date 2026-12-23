@@ -345,10 +345,64 @@ static void testThreads()
     CHECK (broken == 0 && all > 3, "%d files written meanwhile, %d broken", all, broken);
 }
 
+static void testOldLoops()
+{
+    const auto dir = fresh ("old"), bin = fresh ("bin");
+    auto ids = [] (const std::vector<LoopLibrary::OldLoop>& v, bool replaced) { std::set<uint64_t> s; for (auto& o : v) if (o.replaced == replaced) s.insert (o.id); return s; };
+    auto list = [] (Plugin& p) { p.lib.lookForOldLoops(); p.lib.waitForWrites(); return p.lib.oldLoops(); };
+    auto intoBin = [bin] (const std::string& f) { std::error_code ec; fs::rename (f, bin / fs::path (f).filename(), ec); return ! ec; };
+    LoopLibrary::ProjectLink other;
+    { Plugin o (dir.string()); o.record (0, 9000, 90); other = o.lib.forProject (0); o.settle(); }      // another project, closed
+
+    Plugin a (dir.string());
+    a.lib.toTrash = intoBin;
+    a.record (0, 9000, 91); const auto one = a.lib.forProject (0); a.settle();
+    CHECK (ids (list (a), true).empty() && ids (list (a), false) == std::set<uint64_t> { other.now.id }, "a loop in use is not listed; another project's is, marked separately");
+    a.p.deck[0].rec = true; a.run (5120, 92); a.p.deck[0].rec = false; a.run (2048); const auto two = a.lib.forProject (0); a.settle(); a.lib.forProject (0);
+    CHECK (two.now.id != one.now.id && ids (list (a), true) == std::set<uint64_t> { one.now.id }, "a copy replaced by a newer one is listed as that");
+    CHECK (a.lib.replacedIds() == std::vector<uint64_t> { one.now.id }, "and the project is told");
+    a.lib.save (0); a.settle();
+    CHECK (countFiles (dir / "Saved loops") == 1 && list (a).size() == 2, "what the user saved is never listed (%d)", (int) list (a).size());
+
+    // A second copy of the plugin still uses the first loop: it is not offered
+    {
+        Plugin b (dir.string()); b.lib.fromProject (0, one); b.settle();
+        CHECK (ids (list (a), true).empty(), "not while another open KIOKUITO uses it");
+        a.lib.trash ({ { one.now.id, one.now.path, "x", 1, true } }); a.lib.waitForWrites();
+        CHECK (fs::exists (one.now.path) && a.msg().find ("nothing was deleted") != std::string::npos, "even when asked to: %s", a.msg().c_str());
+    }
+    // Reopened: the project still knows its replaced copies
+    { Plugin c (dir.string()); c.lib.addReplaced (a.lib.replacedIds()); c.lib.fromProject (0, two); c.settle(); const auto l = list (c); CHECK (ids (l, true).count (one.now.id) == 1 && ids (l, false).count (other.now.id) == 1, "known again in the reopened project"); }
+
+    // Nothing goes unless chosen; no Trash: nothing happens
+    a.lib.toTrash = [] (const std::string&) { return false; };
+    auto l = list (a); const auto before = countFiles (dir);
+    a.lib.trash (l); a.lib.waitForWrites();
+    CHECK (countFiles (dir) == before && a.msg() == "2 could not be moved to the Trash: nothing was deleted.", "no Trash: %s", a.msg().c_str());
+    a.lib.toTrash = intoBin;
+    a.lib.trash ({ l[0] }); a.lib.waitForWrites();
+    CHECK (l[0].id == one.now.id && ! fs::exists (one.now.path) && countFiles (bin) == 1 && fs::exists (other.now.path) && countFiles (dir) == before - 1, "only the chosen file is moved: %s", a.msg().c_str());
+    CHECK (list (a).size() == 1 && a.lib.replacedIds().empty(), "and it is off the list");
+    // Undo brings the loop back whose file is gone: the project writes it again
+    a.e.press (0, BtnUndo); a.run (4096);
+    const auto again = a.lib.forProject (0); a.settle();
+    CHECK (again.now.valid() && again.now.id != one.now.id && files::readId (again.now.path) == again.now.id, "a loop whose old copy went to the Trash is written again when it is needed");
+    // The same when the file was thrown away in the Finder
+    fs::remove (again.now.path);
+    const auto third = a.lib.forProject (0); a.settle();
+    CHECK (third.now.id != again.now.id && files::readId (third.now.path) == third.now.id, "also when its file was thrown away elsewhere");
+    // Put back from the Trash, it is found
+    fs::rename (bin / fs::path (one.now.path).filename(), one.now.path);
+    { Plugin d (dir.string()); d.lib.fromProject (0, one); d.settle(); CHECK (d.shot (0) != nullptr && d.shot (0)->length > 0, "put back from the Trash: the project finds it"); }
+    // Folder gone, folder empty
+    Plugin e ((dir / "nowhere").string()); CHECK (list (e).empty(), "no folder: an empty list");
+    int n = 0; e.lib.oldLoops (&n); list (e); int m = 0; e.lib.oldLoops (&m); CHECK (m == n + 1, "the number tells when a list is new");
+}
+
 int main()
 {
     testThreads();
-    testFormats(); testPanelSave(); testFailures(); testProjects(); testForeignInProject(); testBigAndBusy();
+    testFormats(); testPanelSave(); testFailures(); testProjects(); testForeignInProject(); testBigAndBusy(); testOldLoops();
     std::error_code ec;
     fs::remove_all (fs::temp_directory_path() / ("kiokuito-test-" + std::to_string (::getpid())), ec);
     std::printf ("file tests: %d checks, %d failed\n", checks, failures);

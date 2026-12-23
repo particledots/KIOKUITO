@@ -7,6 +7,8 @@
 //     tape, not to a moment in time, so it works the same forwards, backwards and at every speed.
 //   - Every jump of the head (Retrigger, a moved Start or Length) is a 3 ms crossfade between the old and new place.
 //   - Erase, Undo and Load fade the deck out for 5 ms, swap the tape, and fade in again.
+//   - With several playheads the newest one is the head described above: it follows Start on Retrigger, and it is the one
+//     that records. The older ones only play. Each fades in while the head's jump fades out, so nothing is heard twice.
 //   - A loop keeps its own sample rate. In a project at another rate it is read at a matching speed, so nothing is ever
 //     converted and nothing is lost.
 
@@ -22,19 +24,24 @@
 namespace kiokuito
 {
     inline constexpr int kPictureBars = 150;
+    inline constexpr int kMostHeads = 4;
 
     // What the panel shows of a deck. Safe to read at any time.
     struct DeckView
     {
-        enum State { Empty = 0, RecordingFirst, Playing, Overdubbing, Replacing, Paused };
+        enum State { Empty = 0, RecordingFirst, Playing, Overdubbing, Replacing, Paused, Resting };     // Resting: one-shot, waiting for Retrigger
+        enum Waiting { Nothing = 0, Armed, ForLine, ForPlay, ForLineToStop };
         std::atomic<int> state { Empty };
         std::atomic<double> loopSeconds { 0.0 }, headSeconds { 0.0 }, startSeconds { 0.0 }, lengthSeconds { 0.0 };
         std::atomic<float> speed { 0.0f };
         std::atomic<double> turned { 0.0 };                 // seconds of tape that have passed the head, signed (the reel's angle)
         std::atomic<int> undo { 0 };                        // 0 nothing, 1 Undo, 2 Redo
         std::atomic<uint64_t> stamp { 0 };                  // which version of the contents is on the deck (0 = empty)
+        std::atomic<int> waiting { Nothing };
+        std::atomic<int> heads { 1 };                       // playheads running; [0] is the newest, the one that records
+        std::atomic<double> headAt[kMostHeads];             // where they are, in seconds
         std::atomic<float> bars[kPictureBars];
-        DeckView() { for (auto& b : bars) b.store (0.0f); }
+        DeckView() { for (auto& b : bars) b.store (0.0f); for (auto& h : headAt) h.store (0.0); }
     };
 
     class Deck
@@ -53,6 +60,15 @@ namespace kiokuito
         void pause();                        // Logic stopped: end a recording and stop the tape
         void resume();
         bool alignTo (const Deck& other);    // Link was switched on: go to the same place in the loop; false = ask again
+
+        // ---- milestone 2 ----
+        void setSong (bool rolling, bool stopped) { songRolls = rolling; songStopped = stopped; }    // Rec sync has lines to wait for; Logic stands still
+        void line()                          { onLine = true; }     // the sample to come is on Rec sync's grid
+        void trigger (double samplesAgo);          // retrigger by the grid or a clock, which was due that long ago
+        bool takeClock (double& ago)         { const bool c = clocked; clocked = false; ago = clockLate; return c; }
+        bool lets() const;                   // the input is let through (Monitor)
+        void settleSwitch();                 // the Rec switch was set by a project or by Link, not pressed
+        void copySwitch (const Deck& other);
 
         // One sample: what is to be recorded comes in, the loop goes out.
         void tick (float inL, float inR, float& outL, float& outR);
@@ -78,23 +94,65 @@ namespace kiokuito
             double was1 = 0.0, was2 = 0.0;   // where it was one and two samples ago (for recording)
             int moves = 0;
         };
+        // A playhead with its jump crossfade. The deck's own (the newest) and the older ones that only play.
+        struct Player
+        {
+            Head head, old;
+            float cross = 1.0f;              // the jump crossfade: 0 = old place, 1 = new
+            float vol = 1.0f;                // fades in and out in 3 ms
+            bool  ending = false;            // one-shot: past the end, fading out
+            bool  bare = false;              // (backwards: read without the join's crossfade meanwhile)
+            float left = 1.0f;               // how much of that fade is left
+            double rate = 1.0, held = 1.0;   // FourFree: its own speed
+        };
+        struct Extra : Player
+        {
+            bool live = false, leaving = false;
+            bool  inStep = true;             // runs at the deck's speed (Four); else at its own (FourFree)
+            float duck = 1.0f;               // steps aside while it crosses the recording head at another speed
+            unsigned born = 0;
+            TapeReader reader;
+        };
         struct Pending { int64_t frame; float l, r, w, keep; double odo; };
 
         Region wantedRegion() const;
         double wantedFade (const Region&) const;
-        void placeHead (Head&, double p) const;
-        void jump (double p);
-        void readHead (const Head&, double stride, float& l, float& r);
-        void readLoop (double u, double stride, double fade, float& l, float& r);
+        void placeHead (Head&, double p, double speed) const;
+        void jump (Player&, double p, double speed);
+        void readHead (TapeReader&, const Head&, double stride, float& l, float& r, bool bare = false);
+        void readLoop (TapeReader&, double u, double stride, double fade, float& l, float& r);
         void writeHead (Head&, float gain);
         void writeAt (const Region&, int64_t k, bool join, double fade, float l, float r, float w);
         void layLoop (int64_t u, float l, float r, float w);
         void queue (int64_t frame, float l, float r, float w, float keep);
         void commit (const Pending&);
         void flush (double lag);
-        void moveHead (Head&, double delta, bool main);
+        void moveHead (Player&, Head&, double delta, bool main);
+        double moveOnce (Player&, double delta);
+        double follow (const Player&, const Region&) const;
+        void followHeads (const Deck& other);
+        float endingGain (const Player&) const;
         template <typename F> void crossed (double a, double b, F&&) const;
         void beginEdit();
+        // the Rec switch, Monitor's arming and Rec sync
+        void recSwitch();
+        void askStart();
+        void askStop();
+        void begin();
+        void ended();
+        // passes and playheads
+        bool once() const { return prm.playMode == OneShot; }
+        bool freeSpeeds() const { return prm.heads == FourFree; }
+        void startPass (double late = 0.0);
+        void park();
+        bool retrigger();
+        Extra* stash (bool asItIs);
+        Extra* freeExtra();
+        void endHeads (bool atOnce);
+        void removeOldest();
+        void playExtras (float& l, float& r);
+        void tellClock (double samplesAgo) { clocked = true; clockLate = std::max (0.0, samplesAgo); }
+        void watchClock (double before, double delta, double passed);
         void startRecording();
         void stopRecording (bool withTail);
         void finishTail();
@@ -120,7 +178,7 @@ namespace kiokuito
         int pressed = 0, edit = 0;                   // edit: the one being faded for (a Button, or 8 = load)
 
         State state = Idle;
-        bool recSeen = false, recCancel = false;
+        bool recSeen = false;
         float recGain = 0.0f, keep = 0.9f;           // how far the recording is faded in; how much old sound stays
         float heard = 1.0f;                          // the old sound during Replace
         float gate = 1.0f, playGate = 1.0f;
@@ -130,9 +188,36 @@ namespace kiokuito
         bool dragged = false;
         float dragRate = 0.0f;
 
-        Head head, old;
-        float cross = 1.0f;                          // the jump crossfade: 0 = old place, 1 = new
+        Player own;                                  // the newest playhead
+        Head& head = own.head;
+        Head& old = own.old;
+        float& cross = own.cross;
         bool jumpWaiting = false;
+
+        // milestone 2
+        static constexpr int kExtras = 8;            // three older playheads, and some on their way out
+        Extra extra[kExtras];
+        TapeReader second;                           // for the old place while it runs at another speed
+        int extras = 0;                              // how many are live
+        unsigned births = 0;
+        float limiting = 0.0f;                       // several playheads together are held below full scale
+        bool resting = false;                        // one-shot: silent until Retrigger
+        bool alone = false;                          // the jump that is waiting starts afresh with one playhead
+        bool timed = false;                          // it comes from the grid or a clock ...
+        double late = 0.0;                           // ... and was due this many samples ago
+        double oldRate = 1.0;                        // the speed at the old place
+        double held = 1.0;                           // FourFree: the newest playhead's speed
+        double filterRate = 1.0;
+        double slewGoal = 1.0, slewStep = 0.0;
+        float slewKnob = 0.0f;
+        bool slewing = false;
+        bool wantRec = false;                        // recording is wanted (it fades in and out)
+        bool armed = false, waitStart = false, waitStop = false, onLine = false, ignoreNext = false;
+        bool songRolls = false, songStopped = false;
+        double passLeft = 0.0;                       // one-shot recording: frames still to go; 0 = no end
+        bool clocked = false, passTold = false;
+        double clockLate = 0.0;
+        int lastMode = Looping, lastHeads = OneHead;
 
         double firstPos = 0.0, firstWas1 = 0.0, firstWas2 = 0.0;   // the first recording's head
         int firstMoves = 0;

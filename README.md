@@ -7,7 +7,8 @@ not affiliated with Instruō. The module's manual was used only to understand wh
 
 In Logic: **Audio FX > Audio Units > particledots > KIOKUITO** (mono, stereo or mono-to-stereo).
 
-Status: **milestone 1 of 3 (version 0.1.0) finished: tested in Logic on both Macs on 23 December 2026.** Milestone 2 is next.
+Status: **milestone 2 of 3 (version 0.2.0) built, not yet tested in Logic.** Milestone 1 (0.1.0) was tested in Logic on both
+Macs on 23 December 2026: works.
 
 ## First loop
 
@@ -19,8 +20,8 @@ Status: **milestone 1 of 3 (version 0.1.0) finished: tested in Logic on both Mac
 
 ## The controls
 
-Both decks have the same controls. Those marked M2 and M3 on the panel come with milestones 2 and 3; they already exist
-for Logic, so projects and automation never break, but do nothing yet.
+Both decks have the same controls. Those marked M3 on the panel come with milestone 3; they already exist for Logic, so
+projects and automation never break, but do nothing yet.
 
 | Control | What it does |
 |---|---|
@@ -36,7 +37,22 @@ for Logic, so projects and automation never break, but do nothing yet.
 | **INPUT** | What the deck records and passes on: silent to +12 dB, 0 dB in the middle. |
 | **DUB LEVEL** | How much of the old sound an overdub keeps. 90% at first; 100% loses nothing. |
 | **OUTPUT** | The loop's level, also for what the other deck is fed. |
-| **The reel** | The ring is the whole loop with its sound; the gold arc is the part that plays; the blue line is the play head. Hold or drag the reel with the mouse to stop, push and pull the tape. |
+| **SLEW** | How long a change of Speed takes: off, 10 ms to 5 s. Also through zero, and when a reel is let go. |
+| **The reel** | The ring is the whole loop with its sound; the gold arc is the part that plays; the blue line is the play head (thinner lines: older playheads). Hold or drag the reel with the mouse to stop, push and pull the tape. |
+
+| Modes | What it does |
+|---|---|
+| **MONITOR** | **On**: the track is heard through the deck. **When armed**: the first REC press arms the deck and lets the track through, the second records, the third stops and plays; ERASE disarms without erasing. REC's lamp blinks while armed. **Off**: only the loop is heard. The track still comes through the other deck, unless its Monitor is closed too or the INPUT fader is all the way over. |
+| **RECORD** | **One-shot**: the first loop is recorded as usual; after that REC starts at the current place and stops by itself after one pass of the playing part. REC again stops it sooner. |
+| **PLAY** | **One-shot**: RETRIG plays the part once, then the deck is silent. A new recording plays once. Logic's Play alone starts nothing. |
+| **HEADS** | **Four**: each RETRIG adds a playhead from Start; with four running the oldest gives way. All follow Speed, Start and Length. **4 free** (Four, own speeds): each keeps the Speed it was started with (Slew does nothing here). The newest playhead is the one that records. Together they are held below full scale. **–** removes the oldest, never the last. |
+| **QUANTISE** | Start and Length move in equal slices of the whole loop, never less than one slice. |
+| **REC SYNC** | REC waits for Logic's next line to start, and again to stop; pressed again while waiting it is called off. With Logic stopped it waits for Play. One-shot recording starts on the line but ends after its one pass. |
+| **RETRIG EVERY** | Retriggers on Logic's lines while Logic plays. With four heads each line adds one; one-shot plays once a line. |
+| **CLOCK, CLOCK TO** | That many clocks, evenly, in each pass of the playing part (it follows Speed and the newest playhead). They retrigger the other deck, or this one: then the first slice repeats, and with four heads it makes echoes. |
+
+Lines of 2, 4 and 8 bars are counted from bar 1 as if the time signature never changed. With **When armed** every change of
+the REC switch counts as one press, also in automation. LINK takes in all of these.
 
 | Shared | What it does |
 |---|---|
@@ -61,7 +77,10 @@ Double-click a knob to return it to its default; hold Shift while dragging for f
   When the project is opened again, the loops come back.
 - **No file is ever written over, and KIOKUITO never deletes one.** A changed loop gets a new file. The older copy stays,
   because Logic does not tell a plugin whether a project was really saved, and another version of the project may need it.
-  The Old loops list for cleaning up comes with milestone 2.
+- **OLD LOOPS** lists the files in `Project loops` that no open KIOKUITO uses, with their sizes: first those replaced by a
+  newer copy, then those that may belong to other projects (or were replaced under 0.1.0, which did not note it). Click the
+  ones you want gone, then **Move to Trash** twice. Nothing else is ever touched, loops saved with SAVE are not listed, and
+  if a drive has no Trash nothing is deleted. Save the Logic project first. A file put back from the Trash is found again.
 - Files are recognised by a number inside them, so they are found again when they were renamed or moved within the loop
   folder. If a file is missing the deck shows **LOOP MISSING**, stays empty, and the project keeps its link; when the drive
   is connected again the loop comes back by itself.
@@ -77,8 +96,8 @@ Memory is claimed only as sound is recorded: an empty KIOKUITO's engine holds ab
 and with complete Undo copies of both 470 to 480 MB (at 48 kHz; twice that at 96 kHz). The build fails above 30 MB empty or 500 MB full.
 
 CPU, measured on GitHub's machine, in % of one core: 0.2% with both decks playing, 0.3% with both overdubbing, 1% at the most
-extreme setting (both decks overdubbing backwards at 3.5x). The build fails above 2%. The measured numbers are on each Actions
-run (ENGINE-LIMITS).
+extreme setting (both decks overdubbing backwards at 3.5x). The build fails above 2%, and above 4% with four playheads on both
+decks. The measured numbers are on each Actions run (ENGINE-LIMITS).
 
 ## How the module maps to the plugin
 
@@ -92,16 +111,18 @@ run (ENGINE-LIMITS).
 | Speed, Start, Length, Link | the same |
 | Touch plates | dragging the reels |
 | Time knob: dub level | Dub level |
-| Time knob: crossfade, tape, slew | Fade; Tape (M3), Slew (M2) |
-| Time knob: clock divisions; Clock output | Clock and Clock to (M2) |
-| Shift + Time (quantise), monitoring, one-shot modes, multi-tap | Modes (M2) |
+| Time knob: crossfade, tape, slew | Fade; Tape (M3), Slew |
+| Time knob: clock divisions; Clock output | Clock and Clock to |
+| Shift + Time (quantise), monitoring, one-shot modes, multi-tap | Modes |
+| Erase held + Retrigger (remove a tap) | the – button |
 | CV inputs | Logic's automation; 1V/Oct: Notes (M3) |
 | Presets on USB | the Preset menu (M3) |
 
 Decided differently from the module: five minutes instead of ten; the feed takes the other deck's **loop**, never its live
 input, so nothing can howl; the track is heard once however many decks it goes to.
 Best guesses, where the manual is silent: the first recording always runs forwards, whatever way Speed points; Retrigger
-while playing backwards starts from the end of the playing part; the shapes of the Speed and Length knobs.
+while playing backwards starts from the end of the playing part; the shapes of the Speed and Length knobs; with several
+playheads only the newest records; a one-shot loop stays silent when Logic starts.
 
 ## How it is built and checked
 
@@ -110,9 +131,13 @@ Every push runs the **Build KIOKUITO** workflow (GitHub Actions). Nothing is com
 1. **Engine self-test** (Linux and macOS, Apple Silicon and Intel): the track passes bit for bit; a loop is exactly what was
    recorded; no clicks at the join at every speed and direction, nor when anything is swept, jumped, retriggered, undone or
    linked; overdubs land on the sample; layers piling up and decks feeding each other stay bounded; Undo and Redo exact;
-   bounces identical; loops in projects at other sample rates; random use of everything; memory and CPU limits.
+   bounces identical; loops in projects at other sample rates; random use of everything; memory and CPU limits. For milestone
+   2: every mode by itself and together, recording and retriggering on the lines to the sample at any block size and tempo,
+   no clicks in 17 more kinds of automation.
+   **Projects of 0.1.0 sound the same**: today's engine beside the engine of 0.1.0, compared sample by sample.
 2. **Loop file test** (same machines): WAV formats and damaged files, disk full, folder gone, moved and renamed files, the
-   project's links, several copies of the plugin, saving while recording; also under memory- and thread-error checkers.
+   project's links, several copies of the plugin, saving while recording, the Old loops list and the Trash; also under
+   memory- and thread-error checkers.
 3. **Plugin-layer check** (`KiokuitoCheck`): the control list against `check/golden/layout-0.1.0.txt`, saved projects of
    every version, loops coming back with a project, bounces much faster than real time, the side chain, and the panel (every
    text fits and touches nothing at any setting, later milestones dimmed, what the buttons and status words do, drawing
@@ -163,7 +188,7 @@ Every push runs the **Build KIOKUITO** workflow (GitHub Actions). Nothing is com
 ## Plan
 
 1. **Milestone 1 (0.1.0)**: both decks as a usable tape looper, with files, project saving and the real panel.
-2. **Milestone 2**: monitoring, one-shot recording and playing, up to four playheads, quantise, sync to Logic's tempo,
+2. **Milestone 2 (0.2.0)**: monitoring, one-shot recording and playing, up to four playheads, quantise, sync to Logic's tempo,
    clock, slew, the Old loops list.
 3. **Milestone 3**: the tape sound, notes from MIDI, presets, polish.
 

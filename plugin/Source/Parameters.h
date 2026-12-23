@@ -1,7 +1,7 @@
 // The controls Logic sees: 61, fixed for good from version 0.1.0 (ids, order, ranges, menus). New ones only at the end.
 //
-// Every deck has the same 26; deck A's ids end in A, deck B's in B. Controls that belong to milestones 2 and 3 exist and
-// are saved, but do nothing yet (the panel shows them dimmed, with their milestone).
+// Every deck has the same 26; deck A's ids end in A, deck B's in B. Controls that belong to milestone 3 exist and are
+// saved, but do nothing yet (the panel shows them dimmed, with their milestone).
 
 #pragma once
 

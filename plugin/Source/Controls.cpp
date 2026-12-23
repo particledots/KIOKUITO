@@ -189,7 +189,7 @@ void KkButton::paint (juce::Graphics& g)
     };
     disc (15.0f, skirt(), gold(), 0.9f);
     disc (held ? 8.2f : 9.0f, cap(), capLine(), 0.9f);
-    if (on) drawLamp (g, c.x, c.y, true, 3.6f, a);
+    if (lampLit()) drawLamp (g, c.x, c.y, true, 3.6f, a);
 }
 
 void KkButton::press()
