@@ -99,7 +99,7 @@ jobs:
 
   build-macos:
     name: Build AU + VST3 (macOS)
-    runs-on: macos-26     # Apple silicon runner; macos-14 is retired by GitHub on 2 Nov 2026
+    runs-on: macos-15     # Apple silicon runner (macos-26 had no machines free on 2026-12-23; either works)
     permissions:
       contents: write     # only to put the finished package into a private draft release (last step)
     steps:
