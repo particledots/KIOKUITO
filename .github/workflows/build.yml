@@ -6,6 +6,10 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      mac:
+        description: "Which of GitHub's Macs builds it (macos-15 = Apple Silicon, macos-15-intel = Intel). The plugin is universal either way."
+        default: macos-15
 
 permissions:
   contents: read
@@ -99,7 +103,9 @@ jobs:
 
   build-macos:
     name: Build AU + VST3 (macOS)
-    runs-on: macos-15     # Apple silicon runner (macos-26 had no machines free on 2026-12-23; either works)
+    # Apple Silicon by default (it can test the Intel half too). When GitHub has none free, start the workflow by hand with
+    # macos-15-intel: that builds the same universal plugin, but can test only the Intel half.
+    runs-on: ${{ inputs.mac || 'macos-15' }}
     permissions:
       contents: write     # only to put the finished package into a private draft release (last step)
     steps:
@@ -142,9 +148,12 @@ jobs:
             if [ $code -ne 0 ]; then echo "::error::MAC-TESTS $name: failed ($code)"; grep FAIL one.log | head -10 | while IFS= read -r line; do echo "::error::MAC-TESTS $name: $line"; done; exit 1; fi
             echo "::notice::MAC-TESTS $name: $(grep -h 'tests:' one.log | head -n 1)"
           }
-          run_it "files, Apple Silicon" "$F"
-          run_it "engine, Apple Silicon" "$E" 5 nocpu
-          if arch -x86_64 /usr/bin/true 2>/dev/null; then
+          HERE=$([ "$(uname -m)" = "arm64" ] && echo "Apple Silicon" || echo "Intel")
+          run_it "files, $HERE" "$F"
+          run_it "engine, $HERE" "$E" 5 nocpu
+          if [ "$HERE" = "Intel" ]; then
+            echo "::notice::MAC-TESTS Apple Silicon: not run (this is an Intel Mac)"
+          elif arch -x86_64 /usr/bin/true 2>/dev/null; then
             run_it "files, Intel" arch -x86_64 "$F"
             run_it "engine, Intel" arch -x86_64 "$E" 5 nocpu
           else
@@ -203,8 +212,11 @@ jobs:
               exit 1
             fi
           }
-          run_auval "Apple Silicon" auval.log auval
-          if arch -x86_64 /usr/bin/true 2>/dev/null; then
+          HERE=$([ "$(uname -m)" = "arm64" ] && echo "Apple Silicon" || echo "Intel")
+          run_auval "$HERE" auval.log auval
+          if [ "$HERE" = "Intel" ]; then
+            echo "::notice::AUVAL Apple Silicon: not run (this is an Intel Mac)"
+          elif arch -x86_64 /usr/bin/true 2>/dev/null; then
             run_auval "Intel" auval-intel.log arch -x86_64 /usr/bin/auval
           else
             echo "::notice::AUVAL Intel: not run (this runner cannot run Intel code)"
