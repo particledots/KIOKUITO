@@ -1,0 +1,44 @@
+// Everything the controls can say to the engine, as plain numbers. Plain C++17, no JUCE.
+//
+// The plugin has 61 controls from version 0.1.0 on. The ones that belong to milestones 2 and 3 exist (so saved projects
+// and automation never break) but the engine does not use them yet; they are not in this struct until it does.
+
+#pragma once
+
+namespace kiokuito
+{
+    inline constexpr int kDecks = 2;
+
+    enum SnapMode   { SnapOff = 0, SnapOctaves, SnapSteps, SnapSemitones };
+    enum RecStyle   { Overdub = 0, Replace };
+    enum OnPlay     { RestartLoops = 0, KeepGoing };
+
+    struct DeckParams
+    {
+        bool  rec = false;           // a switch: recording while it is on
+        int   recStyle = Overdub;
+        float speed = 0.5f;          // knob -1..+1: see Curves.h (0.5 = original speed, 0 = stopped)
+        int   snap = SnapOff;
+        float start = 0.0f;          // 0..1 of the loop
+        float length = 1.0f;         // knob 0..1: see Curves.h (1 = the whole loop)
+        float fadeMs = 10.0f;        // the crossfade at the loop's join
+        float inLevel = 0.5f;        // knob 0..1: 0.5 = 0 dB, 1 = +12 dB
+        float dub = 0.9f;            // how much of the old sound an overdub keeps
+        float outLevel = 1.0f;       // knob 0..1: 1 = 0 dB
+    };
+
+    struct Params
+    {
+        DeckParams deck[kDecks];
+        float auxIn = 0.0f;          // -1 = deck A only, 0 = both, +1 = deck B only
+        float auxOut = 0.0f;
+        float feedAB = 0.0f;         // how much of deck A's loop is recorded by deck B
+        float feedBA = 0.0f;
+        bool  link = false;
+        int   maxMinutes = 5;        // 3 or 5; taken up only while both decks are empty
+        int   onPlay = RestartLoops;
+    };
+
+    // The buttons that are pressed rather than switched.
+    enum Button { BtnErase = 1, BtnRetrig = 2, BtnUndo = 4 };
+}

@@ -1,0 +1,61 @@
+0 recA v1 | A Record | range 0.0000..1.0000 step 1.0000 skew 1.0000 | default 0.0000 | switch
+1 eraseA v1 | A Erase | range 0.0000..1.0000 step 1.0000 skew 1.0000 | default 0.0000 | switch
+2 retrigA v1 | A Retrigger | range 0.0000..1.0000 step 1.0000 skew 1.0000 | default 0.0000 | switch
+3 undoA v1 | A Undo | range 0.0000..1.0000 step 1.0000 skew 1.0000 | default 0.0000 | switch
+4 recStyleA v1 | A Record style | range 0.0000..1.0000 step 1.0000 skew 1.0000 | default 0.0000 | choices Overdub;Replace
+5 speedA v1 | A Speed | range -1.0000..1.0000 step 0.0000 skew 1.0000 | default 0.5000
+6 snapA v1 | A Speed snap | range 0.0000..3.0000 step 1.0000 skew 1.0000 | default 0.0000 | choices Off;Octaves;Steps;Semitones
+7 startA v1 | A Start | range 0.0000..1.0000 step 0.0000 skew 1.0000 | default 0.0000
+8 lengthA v1 | A Length | range 0.0000..1.0000 step 0.0000 skew 1.0000 | default 1.0000
+9 fadeA v1 | A Loop fade | range 1.0000..250.0000 step 0.0000 skew 0.2963 | default 10.0000
+10 inLevelA v1 | A Input level | range 0.0000..1.0000 step 0.0000 skew 1.0000 | default 0.5000
+11 dubA v1 | A Dub level | range 0.0000..1.0000 step 0.0000 skew 1.0000 | default 0.9000
+12 outLevelA v1 | A Output level | range 0.0000..1.0000 step 0.0000 skew 1.0000 | default 1.0000
+13 slewA v1 | A Speed slew | range 0.0000..1.0000 step 0.0000 skew 1.0000 | default 0.0000
+14 tapeA v1 | A Tape | range 0.0000..1.0000 step 0.0000 skew 1.0000 | default 0.0000
+15 monitorA v1 | A Monitor | range 0.0000..2.0000 step 1.0000 skew 1.0000 | default 0.0000 | choices On;When armed;Off
+16 recModeA v1 | A Record mode | range 0.0000..1.0000 step 1.0000 skew 1.0000 | default 0.0000 | choices Looping;One-shot
+17 playModeA v1 | A Play mode | range 0.0000..1.0000 step 1.0000 skew 1.0000 | default 0.0000 | choices Looping;One-shot
+18 headsA v1 | A Playheads | range 0.0000..2.0000 step 1.0000 skew 1.0000 | default 0.0000 | choices One;Four;Four, own speeds
+19 headOffA v1 | A Remove playhead | range 0.0000..1.0000 step 1.0000 skew 1.0000 | default 0.0000 | switch
+20 quantA v1 | A Quantise | range 0.0000..10.0000 step 1.0000 skew 1.0000 | default 0.0000 | choices Off;1/2;1/3;1/4;1/6;1/8;1/12;1/16;1/24;1/32;1/64
+21 recSyncA v1 | A Record sync | range 0.0000..8.0000 step 1.0000 skew 1.0000 | default 0.0000 | choices Off;1/16;1/8;1/4;1/2;1 bar;2 bars;4 bars;8 bars
+22 retrigEveryA v1 | A Retrigger every | range 0.0000..8.0000 step 1.0000 skew 1.0000 | default 0.0000 | choices Off;1/16;1/8;1/4;1/2;1 bar;2 bars;4 bars;8 bars
+23 clockDivA v1 | A Clocks per loop | range 0.0000..15.0000 step 1.0000 skew 1.0000 | default 3.0000 | choices 1 per loop;2 per loop;3 per loop;4 per loop;5 per loop;6 per loop;7 per loop;8 per loop;9 per loop;10 per loop;11 per loop;12 per loop;16 per loop;24 per loop;32 per loop;64 per loop
+24 clockToA v1 | A Clock goes to | range 0.0000..2.0000 step 1.0000 skew 1.0000 | default 0.0000 | choices Off;This deck;Other deck
+25 notesA v1 | A Notes | range 0.0000..3.0000 step 1.0000 skew 1.0000 | default 0.0000 | choices Off;Pitch;Pitch + retrigger;Held notes
+26 recB v1 | B Record | range 0.0000..1.0000 step 1.0000 skew 1.0000 | default 0.0000 | switch
+27 eraseB v1 | B Erase | range 0.0000..1.0000 step 1.0000 skew 1.0000 | default 0.0000 | switch
+28 retrigB v1 | B Retrigger | range 0.0000..1.0000 step 1.0000 skew 1.0000 | default 0.0000 | switch
+29 undoB v1 | B Undo | range 0.0000..1.0000 step 1.0000 skew 1.0000 | default 0.0000 | switch
+30 recStyleB v1 | B Record style | range 0.0000..1.0000 step 1.0000 skew 1.0000 | default 0.0000 | choices Overdub;Replace
+31 speedB v1 | B Speed | range -1.0000..1.0000 step 0.0000 skew 1.0000 | default 0.5000
+32 snapB v1 | B Speed snap | range 0.0000..3.0000 step 1.0000 skew 1.0000 | default 0.0000 | choices Off;Octaves;Steps;Semitones
+33 startB v1 | B Start | range 0.0000..1.0000 step 0.0000 skew 1.0000 | default 0.0000
+34 lengthB v1 | B Length | range 0.0000..1.0000 step 0.0000 skew 1.0000 | default 1.0000
+35 fadeB v1 | B Loop fade | range 1.0000..250.0000 step 0.0000 skew 0.2963 | default 10.0000
+36 inLevelB v1 | B Input level | range 0.0000..1.0000 step 0.0000 skew 1.0000 | default 0.5000
+37 dubB v1 | B Dub level | range 0.0000..1.0000 step 0.0000 skew 1.0000 | default 0.9000
+38 outLevelB v1 | B Output level | range 0.0000..1.0000 step 0.0000 skew 1.0000 | default 1.0000
+39 slewB v1 | B Speed slew | range 0.0000..1.0000 step 0.0000 skew 1.0000 | default 0.0000
+40 tapeB v1 | B Tape | range 0.0000..1.0000 step 0.0000 skew 1.0000 | default 0.0000
+41 monitorB v1 | B Monitor | range 0.0000..2.0000 step 1.0000 skew 1.0000 | default 0.0000 | choices On;When armed;Off
+42 recModeB v1 | B Record mode | range 0.0000..1.0000 step 1.0000 skew 1.0000 | default 0.0000 | choices Looping;One-shot
+43 playModeB v1 | B Play mode | range 0.0000..1.0000 step 1.0000 skew 1.0000 | default 0.0000 | choices Looping;One-shot
+44 headsB v1 | B Playheads | range 0.0000..2.0000 step 1.0000 skew 1.0000 | default 0.0000 | choices One;Four;Four, own speeds
+45 headOffB v1 | B Remove playhead | range 0.0000..1.0000 step 1.0000 skew 1.0000 | default 0.0000 | switch
+46 quantB v1 | B Quantise | range 0.0000..10.0000 step 1.0000 skew 1.0000 | default 0.0000 | choices Off;1/2;1/3;1/4;1/6;1/8;1/12;1/16;1/24;1/32;1/64
+47 recSyncB v1 | B Record sync | range 0.0000..8.0000 step 1.0000 skew 1.0000 | default 0.0000 | choices Off;1/16;1/8;1/4;1/2;1 bar;2 bars;4 bars;8 bars
+48 retrigEveryB v1 | B Retrigger every | range 0.0000..8.0000 step 1.0000 skew 1.0000 | default 0.0000 | choices Off;1/16;1/8;1/4;1/2;1 bar;2 bars;4 bars;8 bars
+49 clockDivB v1 | B Clocks per loop | range 0.0000..15.0000 step 1.0000 skew 1.0000 | default 3.0000 | choices 1 per loop;2 per loop;3 per loop;4 per loop;5 per loop;6 per loop;7 per loop;8 per loop;9 per loop;10 per loop;11 per loop;12 per loop;16 per loop;24 per loop;32 per loop;64 per loop
+50 clockToB v1 | B Clock goes to | range 0.0000..2.0000 step 1.0000 skew 1.0000 | default 0.0000 | choices Off;This deck;Other deck
+51 notesB v1 | B Notes | range 0.0000..3.0000 step 1.0000 skew 1.0000 | default 0.0000 | choices Off;Pitch;Pitch + retrigger;Held notes
+52 auxIn v1 | Input crossfade | range -1.0000..1.0000 step 0.0000 skew 1.0000 | default 0.0000
+53 auxOut v1 | Output crossfade | range -1.0000..1.0000 step 0.0000 skew 1.0000 | default 0.0000
+54 feedAB v1 | Feed A to B | range 0.0000..1.0000 step 0.0000 skew 1.0000 | default 0.0000
+55 feedBA v1 | Feed B to A | range 0.0000..1.0000 step 0.0000 skew 1.0000 | default 0.0000
+56 link v1 | Link | range 0.0000..1.0000 step 1.0000 skew 1.0000 | default 0.0000 | switch
+57 maxLoop v1 | Max loop length | range 0.0000..1.0000 step 1.0000 skew 1.0000 | default 1.0000 | choices 3 minutes;5 minutes | not automatable
+58 onPlay v1 | When Logic starts | range 0.0000..1.0000 step 1.0000 skew 1.0000 | default 0.0000 | choices Restart loops;Keep going
+59 tapeType v1 | Tape type | range 0.0000..3.0000 step 1.0000 skew 1.0000 | default 0.0000 | choices Warm;Wobble;Worn;Broken
+60 rootNote v1 | Root note | range 24.0000..96.0000 step 1.0000 skew 1.0000 | default 60.0000

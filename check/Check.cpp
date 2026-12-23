@@ -1,0 +1,842 @@
+// KiokuitoCheck: runs the plugin layer without a host.
+//
+//   1. The list of controls is exactly the stored one (golden/layout-0.1.0.txt: ids, order, version, ranges, defaults,
+//      menu lists). From 0.1.0 on nothing may be renamed, reordered, re-ranged or removed; new controls only at the end.
+//   2. Saved projects: this version's state comes back exactly, and a project saved by every earlier version
+//      (golden/state-<version>.xml, written once by that version) loads with every control as it was saved. A project
+//      never opens with Record, Erase, Retrigger or Undo pressed.
+//   3. Sound through the plugin: the track passes untouched; every bus layout; the side chain stands in for a silent track;
+//      Record, Erase, Undo and Retrigger from automation; Logic's Play and Stop.
+//   4. Loops kept with a project: saved, closed and reopened, the loops are back exactly; copies of the plugin; missing files.
+//   5. Bounces, many times faster than real time: nothing recorded is lost, and two bounces are the same to the last bit.
+//   6. The panel: every zoom, every text fits and touches nothing, no controls overlap, later milestones are dimmed and
+//      switched off, buttons, reels and status words do what they say.
+//   7. Drawing: the fixed artwork is a stored picture; the live update costs much less than drawing the whole panel.
+//   8. Heavy random automation through the plugin stays finite and bounded. CPU of the whole plugin layer.
+//
+// The build workflow runs it on every push and fails if any check fails. "--snapshot <folder>" writes panel pictures.
+
+#include "PluginEditor.h"
+#include "PluginProcessor.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <memory>
+#include <random>
+#include <vector>
+
+using namespace kiokuito;
+using namespace KkParams;
+
+static int checks = 0, failures = 0;
+#define CHECK(cond, ...)                                                   \
+    do {                                                                   \
+        ++checks;                                                          \
+        if (! (cond)) {                                                    \
+            std::printf ("FAIL line %d: %s   ", __LINE__, #cond);          \
+            std::printf (__VA_ARGS__);                                     \
+            std::printf ("\n");                                            \
+            ++failures;                                                    \
+        }                                                                  \
+    } while (0)
+
+static constexpr int kShippedControls = 61;                   // 0.1.0
+static const char* const kVersions[] = { "0.1.0" };           // every version whose saved state is stored in golden/
+using Proc = KiokuitoAudioProcessor;
+
+static std::vector<juce::RangedAudioParameter*> allParams (Proc& proc)
+{
+    std::vector<juce::RangedAudioParameter*> v;
+    for (auto* base : proc.getParameters())
+        if (auto* p = dynamic_cast<juce::RangedAudioParameter*> (base)) v.push_back (p);
+    return v;
+}
+static float realValue (juce::RangedAudioParameter* p) { return p->convertFrom0to1 (p->getValue()); }
+static juce::RangedAudioParameter* param (Proc& proc, const juce::String& id) { return dynamic_cast<juce::RangedAudioParameter*> (proc.getValueTreeState().getParameter (id)); }
+static void set (Proc& proc, const juce::String& id, float v) { auto* p = param (proc, id); p->setValueNotifyingHost (p->convertTo0to1 (v)); }
+static bool momentary (const juce::String& id) { for (auto* n : { "rec", "erase", "retrig", "undo", "headOff" }) if (id == juce::String (n) + "A" || id == juce::String (n) + "B") return true; return false; }
+
+// ------------------------------------------------------------------------------------------------ 1. the control list
+
+static juce::StringArray dumpLayout (Proc& proc)
+{
+    juce::StringArray lines;
+    int i = 0;
+    for (auto* p : allParams (proc))
+    {
+        const auto& r = p->getNormalisableRange();
+        juce::String line;
+        line << i++ << " " << p->paramID << " v" << p->getVersionHint() << " | " << p->getName (100)
+             << " | range " << juce::String (r.start, 4) << ".." << juce::String (r.end, 4) << " step " << juce::String (r.interval, 4)
+             << " skew " << juce::String (r.skew, 4)
+             << " | default " << juce::String (p->convertFrom0to1 (p->getDefaultValue()), 4);
+        if (auto* c = dynamic_cast<juce::AudioParameterChoice*> (p)) line << " | choices " << c->choices.joinIntoString (";");
+        if (dynamic_cast<juce::AudioParameterBool*> (p) != nullptr) line << " | switch";
+        if (! p->isAutomatable()) line << " | not automatable";
+        lines.add (line);
+    }
+    return lines;
+}
+
+static void testControlList (Proc& proc, const juce::File& goldenDir)
+{
+    const auto now = dumpLayout (proc);
+    juce::StringArray old;
+    old.addLines (goldenDir.getChildFile ("layout-0.1.0.txt").loadFileAsString());
+    old.removeEmptyStrings();
+    CHECK (old.size() == kShippedControls, "reference list has %d controls", old.size());
+    CHECK (now.size() >= old.size(), "control count %d is smaller than the shipped %d", now.size(), old.size());
+    int same = 0;
+    for (int i = 0; i < old.size() && i < now.size(); ++i)
+    {
+        if (old[i] == now[i]) ++same;
+        else std::printf ("control %d differs:\n   shipped: %s\n   now:     %s\n", i, old[i].toRawUTF8(), now[i].toRawUTF8());
+    }
+    CHECK (same == old.size(), "%d of %d controls identical to 0.1.0 (ids, order, version, range, default, menus)", same, old.size());
+    for (int i = old.size(); i < now.size(); ++i)
+        CHECK (now[i].contains (" v2 "), "control added after 0.1.0 must be version 2: %s", now[i].toRawUTF8());
+    for (auto* p : allParams (proc))
+        CHECK (p->paramID.containsOnly ("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"), "id %s", p->paramID.toRawUTF8());
+    // both decks have the same controls
+    int unequal = 0;
+    for (int c = 0; c < kDeckControls; ++c)
+    {
+        auto a = now[c].fromFirstOccurrenceOf (" | range", true, false), b = now[c + kDeckControls].fromFirstOccurrenceOf (" | range", true, false);
+        if (a != b) ++unequal;
+    }
+    CHECK (unequal == 0, "%d controls differ between the decks", unequal);
+    std::printf ("control list: %d controls, first %d identical to 0.1.0\n", now.size(), same);
+}
+
+// Written once per version (an existing file is never replaced): the control list of 0.1.0, and a saved state in the
+// shape this version writes: every control at a random value, and a loop on each deck (whose files no longer exist).
+static void writeGolden (const juce::File& goldenDir)
+{
+    goldenDir.createDirectory();
+    const auto list = goldenDir.getChildFile ("layout-0.1.0.txt");
+    if (! list.existsAsFile() && juce::String (JucePlugin_VersionString) == "0.1.0")
+    {
+        Proc proc;
+        list.replaceWithText (dumpLayout (proc).joinIntoString ("\n") + "\n", false, false, "\n");
+        std::printf ("wrote %s\n", list.getFullPathName().toRawUTF8());
+    }
+    const auto f = goldenDir.getChildFile (juce::String ("state-") + JucePlugin_VersionString + ".xml");
+    if (f.existsAsFile()) { std::printf ("%s exists: not replaced\n", f.getFullPathName().toRawUTF8()); return; }
+    Proc proc;
+    std::mt19937 g (2026u);
+    for (auto* p : allParams (proc))
+        p->setValueNotifyingHost (std::uniform_real_distribution<float> (0.0f, 1.0f) (g));
+    proc.setZoom (3);
+    juce::MemoryBlock block;
+    proc.getStateInformation (block);
+    if (auto xml = juce::AudioProcessor::getXmlFromBinary (block.getData(), (int) block.getSize()))
+    {
+        for (int d = 0; d < 2; ++d)
+        {
+            auto* e = xml->createNewChildElement ("LOOP");
+            e->setAttribute ("deck", d);
+            e->setAttribute ("nowId", d == 0 ? "a1b2c3d4e5f60718" : "1122334455667788");
+            e->setAttribute ("nowPath", juce::String ("/Volumes/Loops/KIOKUITO/Project loops/2026-12-23 09.00.00 ") + (d == 0 ? "A" : "B") + ".wav");
+            e->setAttribute ("nowInFolder", juce::String ("Project loops/2026-12-23 09.00.00 ") + (d == 0 ? "A" : "B") + ".wav");
+        }
+        xml->writeTo (f);
+        std::printf ("wrote %s\n", f.getFullPathName().toRawUTF8());
+    }
+}
+
+// ------------------------------------------------------------------------------------------------ audio helpers
+
+struct FakeLogic : public juce::AudioPlayHead
+{
+    bool playing = true;
+    juce::Optional<PositionInfo> getPosition() const override { PositionInfo i; i.setIsPlaying (playing); i.setBpm (120.0); return i; }
+};
+
+static float noiseAt (long i, unsigned seed) { uint32_t x = (uint32_t) i * 2654435761u + seed * 977u; x ^= x >> 15; x *= 2246822519u; x ^= x >> 13; x *= 3266489917u; x ^= x >> 16; return 0.4f * ((float) (x & 0xffffff) / 8388608.0f - 1.0f); }
+
+struct Runner
+{
+    Proc proc;
+    FakeLogic logic;
+    double rate;
+    int block, channels;
+    juce::AudioBuffer<float> buffer;
+    juce::MidiBuffer midi;
+    std::vector<float> in, out, outR;
+    long clock = 0;
+
+    explicit Runner (double sr = 48000.0, int blockSize = 256) : rate (sr), block (blockSize)
+    {
+        proc.setPlayHead (&logic);
+        proc.setRateAndBufferSizeDetails (sr, blockSize);
+        proc.prepareToPlay (sr, blockSize);
+        channels = std::max (proc.getTotalNumInputChannels(), proc.getTotalNumOutputChannels());
+        buffer.setSize (channels, blockSize);
+    }
+    void run (long samples, unsigned seed = 0, unsigned sideSeed = 0)
+    {
+        for (; samples > 0; samples -= block)
+        {
+            buffer.clear();
+            for (int i = 0; i < block; ++i)
+            {
+                const float v = seed ? noiseAt (clock + i, seed) : 0.0f;
+                buffer.setSample (0, i, v);
+                buffer.setSample (1, i, -v);
+                if (sideSeed && channels > 3) { buffer.setSample (2, i, noiseAt (clock + i, sideSeed)); buffer.setSample (3, i, noiseAt (clock + i, sideSeed)); }
+            }
+            const float* l = buffer.getReadPointer (0);
+            in.insert (in.end(), l, l + block);
+            proc.processBlock (buffer, midi);
+            clock += block;
+            out.insert (out.end(), l, l + block);
+            outR.insert (outR.end(), buffer.getReadPointer (1), buffer.getReadPointer (1) + block);
+        }
+        proc.tickNow();
+    }
+    void tap (const juce::String& id) { set (proc, id, 1.0f); set (proc, id, 0.0f); }
+    void record (int d, long n, unsigned seed) { set (proc, deckId (d, dRec), 1.0f); run (n, seed); set (proc, deckId (d, dRec), 0.0f); run (20480, seed); }
+    void settle() { for (int i = 0; i < 3; ++i) { proc.getLibrary().waitForWrites(); run (2048); proc.tickNow(); } }
+    const DeckView& view (int d) { return proc.getEngine().view (d); }
+};
+
+static double rmsOf (const std::vector<float>& v, size_t a, size_t b) { double s = 0; for (size_t i = a; i < b; ++i) s += (double) v[i] * v[i]; return std::sqrt (s / (double) std::max<size_t> (1, b - a)); }
+static double loopDifference (Proc& a, Proc& b, int d)
+{
+    auto x = a.getEngine().snapshot (d), y = b.getEngine().snapshot (d);
+    if (x == nullptr || y == nullptr || x->length != y->length) return 1.0e9;
+    double e = 0;
+    for (int64_t i = 0; i < x->length; ++i) for (int c = 0; c < 2; ++c) e = std::max (e, (double) std::fabs (x->get (c, i) - y->get (c, i)));
+    return e;
+}
+static juce::MemoryBlock saveProject (Proc& p) { juce::MemoryBlock b; p.getStateInformation (b); return b; }
+static void openProject (Proc& p, const juce::MemoryBlock& b) { p.setStateInformation (b.getData(), (int) b.getSize()); }
+static int filesIn (const juce::File& f) { return f.getNumberOfChildFiles (juce::File::findFiles, "*"); }
+
+// Fresh places for settings and loops, so nothing real is touched.
+static juce::File freshHome (const juce::String& name)
+{
+    const auto f = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("kiokuito-check-" + juce::String (juce::Time::getHighResolutionTicks())).getChildFile (name);
+    f.createDirectory();
+    Proc::testHome() = f;
+    return f;
+}
+
+// ------------------------------------------------------------------------------------------------ 2. saved projects
+
+static void testSavedProjects (const juce::File& goldenDir)
+{
+    freshHome ("saved");
+    {
+        Proc a;
+        std::mt19937 g (31u);
+        for (auto* p : allParams (a)) p->setValueNotifyingHost (std::uniform_real_distribution<float> (0.0f, 1.0f) (g));
+        a.setZoom (4);
+        const auto block = saveProject (a);
+        Proc b;
+        openProject (b, block);
+        int wrong = 0;
+        auto pa = allParams (a), pb = allParams (b);
+        for (size_t i = 0; i < pa.size(); ++i)
+        {
+            const float want = momentary (pa[i]->paramID) ? 0.0f : realValue (pa[i]);
+            if (std::fabs (realValue (pb[i]) - want) > 1.0e-4f) { ++wrong; std::printf ("  %s is %g, expected %g\n", pa[i]->paramID.toRawUTF8(), realValue (pb[i]), want); }
+        }
+        CHECK (wrong == 0, "project saved by this version: %d controls changed", wrong);
+        CHECK (b.getZoom() == 4, "zoom saved with the project (%d)", b.getZoom());
+    }
+    for (const char* version : kVersions)
+    {
+        const auto f = goldenDir.getChildFile (juce::String ("state-") + version + ".xml");
+        auto xml = juce::XmlDocument::parse (f);
+        CHECK (xml != nullptr, "stored state of %s exists (%s)", version, f.getFullPathName().toRawUTF8());
+        if (xml == nullptr) continue;
+        juce::MemoryBlock block;
+        juce::AudioProcessor::copyXmlToBinary (*xml, block);
+        Proc loaded;
+        openProject (loaded, block);
+        int checked = 0, wrong = 0;
+        for (auto* e : xml->getChildWithTagNameIterator ("PARAM"))
+        {
+            const auto id = e->getStringAttribute ("id");
+            auto* p = param (loaded, id);
+            if (p == nullptr) { ++wrong; std::printf ("  %s: control %s is gone\n", version, id.toRawUTF8()); continue; }
+            ++checked;
+            const float want = momentary (id) ? 0.0f : (float) e->getDoubleAttribute ("value");
+            if (std::fabs (realValue (p) - want) > 1.0e-4f) { ++wrong; std::printf ("  %s: %s is %g, saved %g\n", version, id.toRawUTF8(), realValue (p), want); }
+        }
+        CHECK (checked >= kShippedControls && wrong == 0, "project saved by %s: %d controls restored, %d wrong", version, checked, wrong);
+        CHECK (loaded.getZoom() == xml->getIntAttribute ("zoom"), "%s: zoom", version);
+        // its loops are named (their files do not exist here), and saving the project again keeps the links
+        loaded.getLibrary().waitForWrites();
+        loaded.tickNow();
+        CHECK (loaded.getLibrary().status (0).what == LoopLibrary::Status::Missing && loaded.getLibrary().status (1).what == LoopLibrary::Status::Missing, "%s: both loops are known, and missing", version);
+        CHECK (loaded.getLibrary().forProject (0).now.id == 0xa1b2c3d4e5f60718ull && loaded.getLibrary().forProject (1).now.id == 0x1122334455667788ull, "%s: the links are kept", version);
+        std::printf ("saved project of %s: %d controls restored exactly\n", version, checked);
+    }
+    // First load: the engine's own defaults
+    Proc fresh;
+    const Params want, got = fresh.readParams();
+    bool same = got.auxIn == want.auxIn && got.auxOut == want.auxOut && got.feedAB == want.feedAB && got.feedBA == want.feedBA && got.link == want.link
+                && got.maxMinutes == want.maxMinutes && got.onPlay == want.onPlay;
+    for (int d = 0; d < 2; ++d)
+    {
+        const auto &a = want.deck[d], &b = got.deck[d];
+        same = same && a.rec == b.rec && a.recStyle == b.recStyle && std::fabs (a.speed - b.speed) < 1e-5f && a.snap == b.snap && a.start == b.start && a.length == b.length
+               && std::fabs (a.fadeMs - b.fadeMs) < 1e-3f && a.inLevel == b.inLevel && std::fabs (a.dub - b.dub) < 1e-5f && a.outLevel == b.outLevel;
+    }
+    CHECK (same, "the control defaults are the engine's first-load settings");
+    CHECK (Proc::kZooms[fresh.getZoom()] == 1.0f, "default zoom 100%%");
+    // Rubbish as project data is ignored
+    juce::MemoryBlock junk ("not a project", 13);
+    openProject (fresh, junk);
+    CHECK (fresh.readParams().maxMinutes == 5, "rubbish as project data changes nothing");
+}
+
+// ------------------------------------------------------------------------------------------------ 3. sound
+
+static void testSound()
+{
+    freshHome ("sound");
+    {
+        Runner r;
+        r.run (20000, 3);
+        CHECK (r.in == r.out, "first load: the track passes through untouched, bit for bit");
+        r.record (0, 24064, 4);
+        CHECK (std::fabs (r.view (0).loopSeconds * 48000.0 - 24064.0) < 0.5, "Record from its control: a loop of %g samples", r.view (0).loopSeconds * 48000.0);
+        const auto a = r.out.size(); r.run (24064 * 2);
+        CHECK (rmsOf (r.out, a, r.out.size()) > 0.15, "and it plays (%g)", rmsOf (r.out, a, r.out.size()));
+        r.tap (deckId (0, dErase)); r.run (2048);
+        CHECK (r.view (0).state == DeckView::Empty, "Erase");
+        r.tap (deckId (0, dUndo)); r.run (2048);
+        CHECK (r.view (0).state == DeckView::Playing, "Undo");
+        r.run (5000); r.tap (deckId (0, dRetrig)); r.run (256);
+        CHECK (r.view (0).headSeconds < 0.006, "Retrigger (%g)", r.view (0).headSeconds.load());
+        // Logic stops while recording: the Rec button goes off by itself
+        set (r.proc, deckId (0, dRec), 1.0f); r.run (4000, 5); r.logic.playing = false; r.run (2048);
+        CHECK (realValue (param (r.proc, deckId (0, dRec))) == 0.0f && r.view (0).state == DeckView::Paused, "Logic stopped: Rec goes off, the deck pauses");
+        r.logic.playing = true; r.run (2048);
+        CHECK (r.view (0).state == DeckView::Playing, "Logic plays: so does the deck");
+    }
+    // Buttons while Logic is not running the plugin at all
+    {
+        Runner r; r.record (0, 20000, 6);
+        juce::Thread::sleep (300);
+        r.tap (deckId (0, dErase)); r.proc.tickNow();
+        CHECK (r.view (0).state == DeckView::Empty, "Erase works while Logic is stopped");
+        r.tap (deckId (0, dUndo)); r.proc.tickNow();
+        CHECK (r.view (0).state != DeckView::Empty, "Undo too");
+    }
+    // Bus layouts
+    {
+        Proc p;
+        auto layout = p.getBusesLayout();
+        const auto off = juce::AudioChannelSet::disabled(), mono = juce::AudioChannelSet::mono(), stereo = juce::AudioChannelSet::stereo();
+        auto ok = [&] (juce::AudioChannelSet in, juce::AudioChannelSet side, juce::AudioChannelSet out)
+        {
+            layout.inputBuses.getReference (0) = in; layout.inputBuses.getReference (1) = side; layout.outputBuses.getReference (0) = out;
+            return p.checkBusesLayoutSupported (layout);
+        };
+        CHECK (ok (stereo, off, stereo) && ok (mono, off, stereo) && ok (mono, off, mono) && ok (stereo, stereo, stereo) && ok (mono, mono, stereo), "mono, stereo and mono-to-stereo, with and without side chain");
+        CHECK (! ok (off, off, stereo) && ! ok (stereo, off, juce::AudioChannelSet::create5point1()), "nothing else");
+        // mono in, mono out
+        CHECK (p.setBusesLayout ([&] { auto l = layout; l.inputBuses.getReference (0) = mono; l.inputBuses.getReference (1) = off; l.outputBuses.getReference (0) = mono; return l; }()), "mono can be set");
+        p.setRateAndBufferSizeDetails (44100.0, 128); p.prepareToPlay (44100.0, 128);
+        juce::AudioBuffer<float> b (1, 128); juce::MidiBuffer m; bool same = true;
+        for (int k = 0; k < 50; ++k) { for (int i = 0; i < 128; ++i) b.setSample (0, i, noiseAt (k * 128 + i, 7)); auto before = b; p.processBlock (b, m); for (int i = 0; i < 128; ++i) if (std::fabs (b.getSample (0, i) - before.getSample (0, i)) > 1e-7f) same = false; }
+        CHECK (same, "a mono track passes through untouched");
+    }
+    // The side chain is heard only when the track has been silent for two seconds
+    {
+        Runner r;
+        r.run (48000, 8, 9);
+        CHECK (r.in == r.out, "with sound on the track the side chain is ignored");
+        r.run (48000 * 3, 0, 9);
+        const auto n = r.out.size();
+        double err = 0; for (size_t i = n - 20000; i < n; ++i) err = std::max (err, (double) std::fabs (r.out[i] - noiseAt ((long) i, 9)));
+        CHECK (err < 1e-6, "with a silent track the side chain stands in (%g)", err);
+    }
+    // A block larger than announced, and an empty one
+    {
+        Runner r (48000.0, 64);
+        juce::AudioBuffer<float> big (r.channels, 40000), none (r.channels, 0);
+        juce::MidiBuffer m;
+        for (int c = 0; c < r.channels; ++c) for (int i = 0; i < 40000; ++i) big.setSample (c, i, c < 2 ? noiseAt (i, 12) : 0.0f);
+        auto before = big;
+        r.proc.processBlock (big, m);
+        r.proc.processBlock (none, m);
+        bool same = true; for (int i = 0; i < 40000; ++i) if (big.getSample (1, i) != before.getSample (1, i)) same = false;
+        CHECK (same, "an over-long block passes whole");
+    }
+}
+
+// ------------------------------------------------------------------------------------------------ 4. loops and projects
+
+static void testLoopsInProjects()
+{
+    const auto home = freshHome ("projects"), folder = home.getChildFile ("KIOKUITO");
+    juce::MemoryBlock project;
+    Runner a;
+    a.record (0, 60160, 21); a.record (1, 33280, 22);
+    set (a.proc, deckId (1, dSpeed), -0.3f);
+    project = saveProject (a.proc);
+    CHECK (project.getSize() < 20000, "the project stays small: %d bytes", (int) project.getSize());
+    a.settle();
+    CHECK (filesIn (folder.getChildFile ("Project loops")) == 2, "two loops, two files in Project loops");
+    CHECK (saveProject (a.proc) == project && filesIn (folder.getChildFile ("Project loops")) == 2, "saved again without a change: the same data, no new files");
+    {
+        Runner b;
+        openProject (b.proc, project);
+        b.settle();
+        CHECK (loopDifference (a.proc, b.proc, 0) < 1e-6 && loopDifference (a.proc, b.proc, 1) < 1e-6, "reopened: both loops are back");
+        CHECK (b.proc.getLibrary().status (0).what == LoopLibrary::Status::Saved && std::fabs (b.proc.readParams().deck[1].speed + 0.3f) < 1e-4f, "with their settings");
+        // The panel's Save, then Load on another deck
+        CHECK (b.proc.getLibrary().save (0), "Save");
+        b.settle();
+        const auto saved = folder.getChildFile ("Saved loops").findChildFiles (juce::File::findFiles, false, "*.wav");
+        CHECK (saved.size() == 1, "one file in Saved loops");
+        b.proc.loadLoop (1, saved[0]);
+        b.settle();
+        CHECK (b.view (1).loopSeconds == b.view (0).loopSeconds, "loaded onto deck B");
+        // A project opened at another sample rate
+        Runner c (44100.0);
+        openProject (c.proc, project);
+        c.settle();
+        CHECK (std::fabs (c.view (0).loopSeconds - 60160.0 / 48000.0) < 1e-9, "at another sample rate the loop is just as long (%g s)", c.view (0).loopSeconds.load());
+        CHECK (loopDifference (a.proc, c.proc, 0) < 1e-6, "and still the same sound, sample for sample");
+    }
+    // A project saved while a recording is running never opens recording
+    set (a.proc, deckId (0, dRec), 1.0f); a.run (4096, 23);
+    const auto running = saveProject (a.proc);
+    CHECK (a.view (0).state == DeckView::Overdubbing, "saving does not stop the recording");
+    { Runner b; openProject (b.proc, running); b.settle(); CHECK (b.view (0).state == DeckView::Playing && realValue (param (b.proc, deckId (0, dRec))) == 0.0f, "reopened: playing, not recording"); }
+    set (a.proc, deckId (0, dRec), 0.0f); a.run (4096);
+
+    // The loop folder is remembered on this computer; loops found when the folder is chosen
+    const auto other = home.getChildFile ("Elsewhere");
+    folder.moveFileTo (other);
+    {
+        Runner b; openProject (b.proc, project); b.settle();
+        CHECK (b.proc.getLibrary().status (0).what == LoopLibrary::Status::Missing && ! folder.exists(), "folder gone: loop missing, nothing made");
+        b.run (20000, 24);
+        CHECK (b.view (0).state == DeckView::Empty, "the deck stays empty and usable");
+        b.proc.setLoopFolder (other); b.settle();
+        CHECK (loopDifference (a.proc, b.proc, 1) < 1e-6, "the folder chosen: the loops are back");
+        Proc next;
+        CHECK (next.getLoopFolder() == other, "the next plugin uses the chosen folder (%s)", next.getLoopFolder().getFullPathName().toRawUTF8());
+    }
+    std::printf ("saved project with loops: opened, moved, reopened at another rate; project data %d bytes\n", (int) project.getSize());
+}
+
+// ------------------------------------------------------------------------------------------------ 5. bounces
+
+static void testBounce()
+{
+    const auto home = freshHome ("bounce");
+    // Recording by automation in a bounce that runs as fast as it can: nothing is lost
+    Runner r (48000.0, 1024);
+    r.proc.setNonRealtime (true);
+    set (r.proc, deckId (0, dRec), 1.0f); set (r.proc, deckId (1, dRec), 1.0f);
+    const auto t0 = std::chrono::steady_clock::now();
+    r.run (48000L * 120 / 1024 * 1024, 41);
+    const double took = std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count();
+    set (r.proc, deckId (0, dRec), 0.0f); set (r.proc, deckId (1, dRec), 0.0f);
+    r.run (20480, 41);
+    auto s = r.proc.getEngine().snapshot (1);
+    long wrong = 0;
+    if (s != nullptr) for (int64_t i = 0; i < s->length; ++i) if (s->get (0, i) != r.in[(size_t) i]) ++wrong;
+    CHECK (s != nullptr && s->length > 5000000 && wrong == 0, "two minutes recorded on both decks in %.1f s: %ld samples lost", took, wrong);
+
+    // Two bounces of the same project are identical
+    const auto project = saveProject (r.proc);
+    r.settle();
+    auto bounce = [&]
+    {
+        Runner b (48000.0, 512);
+        b.proc.setNonRealtime (true);
+        openProject (b.proc, project);
+        set (b.proc, deckId (0, dSpeed), 0.37f); set (b.proc, deckId (1, dSpeed), -0.61f); set (b.proc, deckId (0, dLength), 0.3f);
+        b.logic.playing = false; b.settle();
+        b.proc.prepareToPlay (48000.0, 512); b.logic.playing = true;
+        const auto from = b.out.size();
+        for (int k = 0; k < 40; ++k) { set (b.proc, deckId (0, dStart), 0.5f + 0.4f * std::sin ((float) k)); if (k == 10) set (b.proc, deckId (1, dRec), 1.0f); if (k == 20) set (b.proc, deckId (1, dRec), 0.0f); b.run (5120, 42 + (unsigned) k); }
+        return std::vector<float> (b.out.begin() + (long) from, b.out.end());
+    };
+    // (the same input clock in both, so the same input)
+    const auto one = bounce(), two = bounce();
+    CHECK (one == two && rmsOf (one, 0, one.size()) > 0.05, "two bounces of a project, with automation and recording, are the same to the last bit");
+    std::printf ("bounce: two decks recorded %.0f times faster than real time without losing a sample; two bounces identical\n", 120.0 / took);
+}
+
+// ------------------------------------------------------------------------------------------------ 6. panel
+
+static std::vector<juce::Component*> controlsOf (KiokuitoPanel& panel)
+{
+    std::vector<juce::Component*> controls;
+    for (auto* c : panel.getChildren()) if (c != &panel.getBackdrop()) controls.push_back (c);
+    return controls;
+}
+
+// Texts: on the panel, none touching another, none on a control. Returns how many texts there are.
+static int checkTexts (KiokuitoPanel& panel, const char* what)
+{
+    using namespace KkStyle;
+    const auto boxes = panel.textBoxes();
+    int outside = 0, touching = 0, onControl = 0;
+    for (size_t i = 0; i < boxes.size(); ++i)
+    {
+        const auto& b = boxes[i];
+        if (b.getX() < 4.0f || b.getRight() > (float) panelW - 4.0f || b.getY() < 0.0f || b.getBottom() > (float) panelH) ++outside;
+        for (size_t j = i + 1; j < boxes.size(); ++j)
+            if (b.reduced (0.3f).intersects (boxes[j].reduced (0.3f)))
+                if (++touching < 8) std::printf ("  %s: texts touch: %s and %s\n", what, b.toString().toRawUTF8(), boxes[j].toString().toRawUTF8());
+        for (auto* c : controlsOf (panel))
+        {
+            const auto r = c->getBounds().toFloat();
+            const auto m = r.getCentre();
+            bool hit;
+            if (dynamic_cast<KkKnob*> (c) != nullptr)      hit = b.getConstrainedPoint (m).getDistanceFrom (m) < r.getWidth() * 0.5f - 2.5f;
+            else if (dynamic_cast<KkReel*> (c) != nullptr) hit = b.getConstrainedPoint (m).getDistanceFrom (m) < KkReel::kR + 10.0f;
+            else                                           hit = b.reduced (0.3f).intersects (r.reduced (1.0f));
+            if (hit && ++onControl < 8)
+                std::printf ("  %s: text %s lies on control %s %s\n", what, b.toString().toRawUTF8(), c->getName().toRawUTF8(), c->getBounds().toString().toRawUTF8());
+        }
+    }
+    CHECK (outside == 0 && touching == 0 && onControl == 0, "%s: %d texts: %d off the panel, %d pairs touching, %d on a control",
+           what, (int) boxes.size(), outside, touching, onControl);
+    return (int) boxes.size();
+}
+
+static void testPanel()
+{
+    using namespace KkStyle;
+    const auto home = freshHome ("panel");
+    const float w = titleWidth();
+    CHECK (w > 60.0f && w <= titleRight - titleLeft, "title width %.1f fits the title area (%.0f)", w, titleRight - titleLeft);
+    std::printf ("title \"KIOKUITO\": %.1f of %.0f panel units\n", w, titleRight - titleLeft);
+
+    // Every zoom: window size, and the title in the drawn pixels
+    for (int z = 0; z < Proc::kNumZooms; ++z)
+    {
+        Proc proc;
+        proc.setZoom (z);
+        std::unique_ptr<juce::AudioProcessorEditor> ed (proc.createEditor());
+        const float s = Proc::kZooms[z];
+        CHECK (ed->getWidth() == juce::roundToInt (panelW * s) && ed->getHeight() == juce::roundToInt (panelH * s), "zoom %.0f%%: window %d x %d", s * 100.0f, ed->getWidth(), ed->getHeight());
+        const auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+        CHECK (img.isValid() && img.getWidth() == ed->getWidth(), "zoom %.0f%%: the panel draws", s * 100.0f);
+        int spill = 0, inside = 0;
+        for (int y = (int) (10 * s); y < (int) (40 * s); ++y)
+        {
+            for (int x = (int) std::ceil (titleLeft * s); x < (int) (titleRight * s); ++x) if (img.getPixelAt (x, y).getBrightness() > 0.6f) ++inside;
+            for (int x = (int) std::ceil ((ornamentLeftEnd + 1.5f) * s); x < (int) ((titleLeft - 0.5f) * s); ++x) if (img.getPixelAt (x, y).getBrightness() > 0.6f) ++spill;
+            for (int x = (int) std::ceil ((titleRight + 0.5f) * s); x < (int) ((ornamentRightStart - 1.5f) * s); ++x) if (img.getPixelAt (x, y).getBrightness() > 0.6f) ++spill;
+        }
+        CHECK (inside > 60 && spill == 0, "zoom %.0f%%: title drawn inside its ornaments (%d lit pixels inside, %d outside)", s * 100.0f, inside, spill);
+    }
+
+    Runner r;
+    auto& proc = r.proc;
+    std::unique_ptr<juce::AudioProcessorEditor> edBase (proc.createEditor());
+    auto* ed = dynamic_cast<KiokuitoAudioProcessorEditor*> (edBase.get());
+    if (ed == nullptr) { CHECK (false, "the panel opens"); return; }
+    auto& panel = ed->getPanel();
+    CHECK (panel.getBackdrop().getCachedComponentImage() != nullptr, "the panel's fixed artwork is stored as a picture");
+    const int texts = checkTexts (panel, "first load");
+
+    // Controls: inside the panel, not overlapping, labels and menu entries fit
+    const auto controls = controlsOf (panel);
+    int menus = 0, tooWide = 0, switches = 0, notFit = 0, outside = 0, overlapping = 0;
+    for (auto* c : controls)
+    {
+        if (c->getX() < 0 || c->getY() < 0 || c->getRight() > panelW || c->getBottom() > panelH) ++outside;
+        if (auto* cb = dynamic_cast<juce::ComboBox*> (c))
+        {
+            ++menus;
+            const float room = KkLookAndFeel::menuTextRoom (*cb);
+            for (int i = 0; i < cb->getNumItems(); ++i)
+                if (const float t = widthOf (cb->getItemText (i), menuFont()); t > room && ++tooWide < 8) std::printf ("  menu text too wide: %s (%.1f of %.1f)\n", cb->getItemText (i).toRawUTF8(), t, room);
+        }
+        if (auto* sg = dynamic_cast<KkSegments*> (c)) { ++switches; if (! sg->labelsFit() && ++notFit < 8) std::printf ("  switch labels do not fit: %s\n", sg->getLabels().joinIntoString (",").toRawUTF8()); }
+        if (auto* pb = dynamic_cast<KkPush*> (c)) if (! pb->labelFits() && ++notFit < 8) std::printf ("  button label does not fit: %s\n", pb->getName().toRawUTF8());
+    }
+    auto isReel = [] (juce::Component* c) { return dynamic_cast<KkReel*> (c) != nullptr; };
+    for (size_t i = 0; i < controls.size(); ++i)
+        for (size_t j = i + 1; j < controls.size(); ++j)
+        {
+            auto *a = controls[i], *b = controls[j];
+            bool hit = a->getBounds().intersects (b->getBounds());
+            if (hit && (isReel (a) || isReel (b)))                 // a reel is round
+            {
+                const auto m = (isReel (a) ? a : b)->getBounds().toFloat().getCentre();
+                hit = (isReel (a) ? b : a)->getBounds().toFloat().getConstrainedPoint (m).getDistanceFrom (m) < KkReel::kR + 10.0f;
+            }
+            if (hit && ++overlapping < 6) std::printf ("  controls overlap: %s (%s) and %s (%s)\n", a->getName().toRawUTF8(), a->getBounds().toString().toRawUTF8(), b->getName().toRawUTF8(), b->getBounds().toString().toRawUTF8());
+        }
+    CHECK (outside == 0 && overlapping == 0, "%d controls outside the panel, %d pairs overlap", outside, overlapping);
+    CHECK (tooWide == 0 && notFit == 0, "%d menu entries too wide (of %d menus), %d labels that do not fit", tooWide, menus, notFit);
+    std::printf ("panel: %d texts and %d controls, none touching or overlapping; %d menus and %d switches whose texts all fit\n", texts, (int) controls.size(), menus, switches);
+
+    // Every control of the list is on the panel; those of later milestones are dimmed and switched off, the others work
+    int missing = 0, wrongState = 0;
+    for (int i = 0; i < (int) allParams (proc).size(); ++i)
+    {
+        const auto id = allParams (proc)[(size_t) i]->paramID;
+        auto* c = panel.findControl (id);
+        if (c == nullptr) { ++missing; std::printf ("  not on the panel: %s\n", id.toRawUTF8()); continue; }
+        const bool later = i < 2 * kDeckControls ? milestoneOf ((DeckControl) (i % kDeckControls)) > 1 : id == tapeType || id == rootNote;
+        if (later != ! c->isEnabled() || later != (dimOf (*c) < 0.99f)) { ++wrongState; std::printf ("  %s: %s\n", id.toRawUTF8(), later ? "should be dimmed and off" : "should work"); }
+    }
+    CHECK (missing == 0 && wrongState == 0, "%d controls not on the panel, %d wrongly dimmed or lit", missing, wrongState);
+
+    // Every knob at each end, and in between: the values still fit
+    for (const float end : { 0.0f, 0.333f, 0.77f, 1.0f })
+    {
+        for (auto* p : allParams (proc)) if (dynamic_cast<juce::AudioParameterFloat*> (p) != nullptr) p->setValueNotifyingHost (end);
+        panel.tickNow();
+        checkTexts (panel, "every knob at one end");
+    }
+    for (auto* p : allParams (proc)) p->setValueNotifyingHost (p->getDefaultValue());
+    CHECK (panel.findControl ("speedA") != nullptr && (panel.tickNow(), panel.shownText ("speedA")) == "1.00x" && panel.shownText ("inLevelA") == "0.0 dB" && panel.shownText ("lengthA") == "full" && panel.shownText ("auxIn") == "BOTH",
+           "values read %s, %s, %s, %s", panel.shownText ("speedA").toRawUTF8(), panel.shownText ("inLevelA").toRawUTF8(), panel.shownText ("lengthA").toRawUTF8(), panel.shownText ("auxIn").toRawUTF8());
+
+    // Recording from the panel, and what it says at each step
+    auto* rec = dynamic_cast<KkButton*> (panel.findControl ("recA"));
+    auto tick = [&] { proc.tickNow(); panel.tickNow(); };
+    auto says = [&] (int d, const char* status, const char* detail, const char* when)
+    {
+        tick();
+        CHECK (panel.statusWords (d) == status && panel.detailWords (d).startsWith (detail), "%s: \"%s\" / \"%s\"", when, panel.statusWords (d).toRawUTF8(), panel.detailWords (d).toRawUTF8());
+        checkTexts (panel, when);
+    };
+    says (0, "EMPTY", "press REC", "empty deck");
+    CHECK (panel.findControl (maxLoop)->isEnabled(), "Max loop can be chosen while both decks are empty");
+    rec->press(); rec->release(); r.run (30720, 3);
+    says (0, "NOT SAVED", "recording: first loop", "first recording");
+    rec->press(); rec->release(); r.run (20480);
+    says (0, "NOT SAVED", "kept when you save", "recorded");
+    CHECK (! panel.findControl (maxLoop)->isEnabled() && dimOf (*panel.findControl (maxLoop)) < 0.99f, "Max loop is greyed out while a deck holds a loop");
+    rec->press(); rec->release(); r.run (4096, 3);
+    says (0, "NOT SAVED", "recording: overdub", "overdub");
+    rec->press(); rec->release(); r.run (2048);
+    dynamic_cast<KkPush*> (panel.findControl ("saveA"))->click();
+    r.settle();
+    says (0, "SAVED", "KIOKUITO A", "saved");
+    CHECK (panel.messageWords().contains ("saved as"), "and the message says so: %s", panel.messageWords().toRawUTF8());
+    CHECK (filesIn (home.getChildFile ("KIOKUITO/Saved loops")) == 1, "one file");
+    auto hit = [&] (const char* id) { auto* b = dynamic_cast<KkButton*> (panel.findControl (id)); b->press(); r.run (512); b->release(); r.run (2048); };
+    hit ("eraseA"); says (0, "EMPTY", "press REC", "erased");
+    hit ("undoA");  says (0, "SAVED", "KIOKUITO A", "undone");
+    r.logic.playing = false; r.run (2048); says (0, "SAVED", "paused", "Logic stopped");
+    hit ("retrigA"); says (0, "SAVED", "KIOKUITO A", "Retrig while stopped");
+    r.logic.playing = true; r.run (2048);
+    dynamic_cast<KkPush*> (panel.findControl ("saveB"))->click(); tick();
+    CHECK (panel.messageWords().contains ("Deck B is empty"), "saving an empty deck: %s", panel.messageWords().toRawUTF8());
+    // A recording that can't get anywhere says why
+    set (proc, "speedB", 0.0f); set (proc, "recB", 1.0f); for (int i = 0; i < 15; ++i) { r.run (512, 3); panel.tickNow(); }
+    CHECK (panel.messageWords().contains ("Speed is stopped"), "recording with the tape stopped: %s", panel.messageWords().toRawUTF8());
+    checkTexts (panel, "speed message");
+    set (proc, "recB", 0.0f); r.run (1024); set (proc, "speedB", 0.5f); r.run (1024);
+    juce::Thread::sleep (300); set (proc, "recB", 1.0f); for (int i = 0; i < 15; ++i) panel.tickNow();
+    CHECK (panel.messageWords().contains ("press Play in Logic"), "recording while Logic is stopped: %s", panel.messageWords().toRawUTF8());
+    checkTexts (panel, "waiting message");
+    set (proc, "recB", 0.0f); r.run (1024);
+
+    // Link: one click on, deck B's controls dim, another click off
+    auto* lk = dynamic_cast<KkButton*> (panel.findControl (KkParams::link));
+    lk->press(); lk->release(); r.run (1024); tick();
+    CHECK (proc.readParams().link && dimOf (*panel.findControl ("speedB")) < 0.99f && dimOf (*panel.findControl ("speedA")) > 0.99f, "Link dims deck B's controls");
+    lk->press(); lk->release(); tick();
+    CHECK (! proc.readParams().link && dimOf (*panel.findControl ("speedB")) > 0.99f, "and lights them again");
+
+    // Reels: only the round part takes the mouse; holding stops the tape, letting go lets it run
+    auto* reel = dynamic_cast<KkReel*> (panel.findControl ("reelA"));
+    CHECK (reel->hitTest (108, 30) && ! reel->hitTest (3, 3), "the reel is round to the mouse too");
+    auto mouse = [&] (float x, float y) { return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), { x, y }, {}, 1.0f, 0, 0, 0, 0, reel, reel, juce::Time::getCurrentTime(), { x, y }, juce::Time::getCurrentTime(), 1, false); };
+    reel->mouseDown (mouse (108, 40)); r.run (24000);
+    CHECK (std::fabs (r.view (0).speed) < 0.01f, "the reel held: the tape stands still (%g)", r.view (0).speed.load());
+    juce::Thread::sleep (20); reel->mouseDrag (mouse (98, 41)); juce::Thread::sleep (20); reel->mouseDrag (mouse (88, 43)); r.run (4800);
+    CHECK (r.view (0).speed < -0.02f, "pulled backwards: it runs backwards (%g)", r.view (0).speed.load());
+    reel->mouseUp (mouse (88, 43)); r.run (24000);
+    CHECK (std::fabs (r.view (0).speed - 1.0f) < 1e-4f, "let go: back to Speed (%g)", r.view (0).speed.load());
+
+    // Zoom menu
+    auto& zoom = panel.getZoomMenu();
+    CHECK (zoom.getNumItems() == 5 && zoom.getItemText (1) == "ZOOM 100%", "Zoom menu: %d entries", zoom.getNumItems());
+    zoom.setSelectedId (4, juce::sendNotificationSync);
+    CHECK (proc.getZoom() == 3 && ed->getWidth() == juce::roundToInt (panelW * 1.5f), "choosing Zoom 150%% resizes the window (%d)", ed->getWidth());
+
+    // Missing loops and a disconnected folder, on the panel
+    {
+        Proc p;
+        openProject (p, [&] { auto xml = juce::XmlDocument::parse (juce::File (KIOKUITO_GOLDEN_DIR).getChildFile ("state-0.1.0.xml")); juce::MemoryBlock b; if (xml) juce::AudioProcessor::copyXmlToBinary (*xml, b); return b; }());
+        p.getLibrary().waitForWrites();
+        std::unique_ptr<juce::AudioProcessorEditor> e2 (p.createEditor());
+        auto& pn = dynamic_cast<KiokuitoAudioProcessorEditor*> (e2.get())->getPanel();
+        p.tickNow(); pn.tickNow();
+        CHECK (pn.statusWords (0) == "LOOP MISSING" && pn.messageWords().contains ("missing"), "a missing loop: %s, %s", pn.statusWords (0).toRawUTF8(), pn.messageWords().toRawUTF8());
+        checkTexts (pn, "loop missing");
+        p.setLoopFolder (juce::File ("/not/there/A very long folder name that can not possibly fit")); pn.tickNow();
+        for (int i = 0; i < 61; ++i) pn.tickNow();
+        checkTexts (pn, "a long folder name");
+        p.setLoopFolder (home.getChildFile ("KIOKUITO"));
+    }
+}
+
+// ------------------------------------------------------------------------------------------------ 7. drawing cost
+
+static void testDrawingCost()
+{
+    freshHome ("drawing");
+    for (const int z : { 1, 4 })
+    {
+        Runner r (48000.0, 512);
+        auto& proc = r.proc;
+        proc.setZoom (z);
+        r.record (0, 48128, 5); r.record (1, 40000, 6);
+        std::unique_ptr<juce::AudioProcessorEditor> edBase (proc.createEditor());
+        auto* ed = dynamic_cast<KiokuitoAudioProcessorEditor*> (edBase.get());
+        const float s = Proc::kZooms[z];
+        auto& panel = ed->getPanel();
+        r.run (1536); panel.tickNow(); r.run (1536); panel.tickNow();
+        auto areas = panel.lastTickAreas();
+        CHECK (areas.size() <= 4, "zoom %.0f%%: a tick while playing redraws the reels and little else (%d other parts)", s * 100.0f, areas.size());
+        for (const char* id : { "reelA", "reelB" }) areas.add (panel.findControl (id)->getBounds());
+
+        juce::Image img (juce::Image::ARGB, ed->getWidth(), ed->getHeight(), true);
+        juce::RectangleList<int> live;
+        for (const auto& a : areas) live.add (a.toFloat().transformedBy (juce::AffineTransform::scale (s)).getSmallestIntegerContainer());
+        auto timeIt = [&] (bool liveOnly, int n)
+        {
+            const auto t0 = std::chrono::steady_clock::now();
+            for (int i = 0; i < n; ++i) { juce::Graphics g (img); if (liveOnly) g.reduceClipRegion (live); ed->paintEntireComponent (g, true); }
+            return std::chrono::duration<double, std::milli> (std::chrono::steady_clock::now() - t0).count() / n;
+        };
+        auto& backdrop = panel.getBackdrop();
+        backdrop.setBufferedToImage (false);
+        timeIt (false, 3);
+        const double whole = timeIt (false, 20);
+        backdrop.setBufferedToImage (true);
+        timeIt (true, 3);
+        const double tick = timeIt (true, 60);
+        std::printf ("drawing at zoom %.0f%%: live update %.2f ms, whole panel every time %.2f ms\n", s * 100.0f, tick, whole);
+        CHECK (tick < 0.6 * whole, "zoom %.0f%%: the live update (%.2f ms) is much lighter than the whole panel (%.2f ms)", s * 100.0f, tick, whole);
+        CHECK (tick < 10.0, "zoom %.0f%%: the live update takes %.2f ms (limit 10 ms; 30 updates a second)", s * 100.0f, tick);
+        // Nothing playing: nothing is redrawn
+        r.logic.playing = false; r.run (8192); panel.tickNow(); r.run (2048); panel.tickNow();
+        for (const auto& t : panel.lastTickAreas()) std::printf ("  redrawn while nothing moves: %s\n", t.toString().toRawUTF8());
+        CHECK (panel.lastTickAreas().isEmpty(), "nothing moving: nothing is redrawn (%d parts)", panel.lastTickAreas().size());
+    }
+}
+
+// ------------------------------------------------------------------------------------------------ 8. automation, CPU
+
+static void testAutomation()
+{
+    freshHome ("automation");
+    for (double rate : { 44100.0, 48000.0, 96000.0 })
+    {
+        Runner r (rate, 512);
+        std::unique_ptr<juce::AudioProcessorEditor> open (r.proc.createEditor());
+        auto& panel = dynamic_cast<KiokuitoAudioProcessorEditor*> (open.get())->getPanel();
+        std::mt19937 g (77u + (unsigned) rate);
+        auto ps = allParams (r.proc);
+        double top = 0; bool finite = true;
+        for (int b = 0; b < 1500; ++b)
+        {
+            for (auto* p : ps) if (std::uniform_int_distribution<int> (0, 9) (g) == 0) p->setValueNotifyingHost (std::uniform_real_distribution<float> (0.0f, 1.0f) (g));
+            if (b % 101 == 0) r.logic.playing = ! r.logic.playing;
+            r.run (512, 9);
+            if (b % 5 == 0) panel.tickNow();
+            if (b % 211 == 0) { const auto s = saveProject (r.proc); if (b % 422 == 0) openProject (r.proc, s); }
+        }
+        for (float v : r.out) { if (! std::isfinite (v)) finite = false; top = std::max (top, (double) std::fabs (v)); }
+        CHECK (finite && top < 10.0, "automation at %.0f Hz: max %g", rate, top);
+        std::printf ("heavy automation through the plugin, every control, %.0f Hz: max output %.2f\n", rate, top);
+    }
+}
+
+static void testCpu()
+{
+    freshHome ("cpu");
+    Runner r (48000.0, 512);
+    set (r.proc, "recA", 1.0f); set (r.proc, "recB", 1.0f); r.run (48000 * 5, 5); set (r.proc, "recA", 0.0f); set (r.proc, "recB", 0.0f); r.run (20480);
+    const auto t0 = std::chrono::steady_clock::now();
+    const int blocks = (int) (20.0 * 48000.0 / 512.0);
+    for (int b = 0; b < blocks; ++b) { r.buffer.clear(); r.proc.processBlock (r.buffer, r.midi); }
+    const double c = std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count() / 20.0 * 100.0;
+    std::printf ("plugin cpu (%% of one core, 48 kHz, 512 block), both decks playing: %.2f\n", c);
+    CHECK (c < 2.0, "both decks playing cost %.2f%% (limit 2%%)", c);
+}
+
+// ------------------------------------------------------------------------------------------------ pictures
+
+static void writeSnapshots (const juce::File& dir)
+{
+    dir.createDirectory();
+    freshHome ("pictures");
+    auto shoot = [&] (Runner& r, const juce::String& name, int zoom)
+    {
+        r.proc.setZoom (zoom);
+        std::unique_ptr<juce::AudioProcessorEditor> editor (r.proc.createEditor());
+        auto& panel = dynamic_cast<KiokuitoAudioProcessorEditor*> (editor.get())->getPanel();
+        for (int k = 0; k < 14; ++k) { r.run (1536, r.proc.readParams().deck[1].rec ? 8u : 0u); panel.tickNow(); }
+        const auto image = editor->createComponentSnapshot (editor->getLocalBounds(), true, 1.0f);
+        juce::PNGImageFormat png;
+        juce::FileOutputStream out (dir.getChildFile (name));
+        out.setPosition (0);
+        out.truncate();
+        png.writeImageToStream (image, out);
+    };
+    { Runner r; shoot (r, "panel-first-load.png", 1); }
+    auto busy = [] (Runner& r)
+    {
+        // music-like loops, so the ring shows something: bursts that fade
+        auto loop = [&r] (int d, long n, int beats)
+        {
+            set (r.proc, deckId (d, dRec), 1.0f);
+            for (long done = 0; done < n; done += r.block)
+            {
+                r.buffer.clear();
+                for (int i = 0; i < r.block; ++i)
+                {
+                    const double at = std::fmod ((double) (done + i) / (double) n * beats, 1.0);
+                    const float v = (float) (0.8 * std::exp (-3.5 * at)) * std::sin ((float) (done + i) * 0.05f);
+                    r.buffer.setSample (0, i, v); r.buffer.setSample (1, i, v);
+                }
+                r.proc.processBlock (r.buffer, r.midi);
+            }
+            set (r.proc, deckId (d, dRec), 0.0f); r.run (20480);
+        };
+        set (r.proc, auxIn, -1.0f); loop (0, 48000 * 24, 8);
+        set (r.proc, auxIn, 1.0f);  loop (1, 48000 * 14, 5);
+        set (r.proc, auxIn, 0.0f);
+        r.proc.getLibrary().save (0); r.settle();
+        set (r.proc, "snapA", 1.0f); set (r.proc, "startA", 0.12f); set (r.proc, "lengthA", 0.82f); set (r.proc, "speedB", -0.25f); set (r.proc, feedAB, 0.28f);
+        r.run (48000 * 5);
+        set (r.proc, "recB", 1.0f);
+    };
+    for (auto [name, zoom] : { std::pair<const char*, int> { "panel-playing.png", 1 }, { "panel-playing-75.png", 0 }, { "panel-playing-200.png", 4 } }) { Runner r; busy (r); shoot (r, name, zoom); }
+}
+
+int main (int argc, char** argv)
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    const juce::File golden (KIOKUITO_GOLDEN_DIR);
+    freshHome ("start");
+    if (argc > 2 && juce::String (argv[1]) == "--snapshot") { writeSnapshots (juce::File::getCurrentWorkingDirectory().getChildFile (argv[2])); return 0; }
+    if (argc > 1 && juce::String (argv[1]) == "--write-golden") { writeGolden (golden); return 0; }
+    { Proc proc; testControlList (proc, golden); }
+    testSavedProjects (golden);
+    testSound();
+    testLoopsInProjects();
+    testBounce();
+    testPanel();
+    testDrawingCost();
+    testAutomation();
+    testCpu();
+    std::printf ("plugin checks: %d checks, %d failed\n", checks, failures);
+    return failures == 0 ? 0 : 1;
+}

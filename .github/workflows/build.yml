@@ -1,0 +1,293 @@
+name: Build KIOKUITO
+
+# Runs automatically every time code is pushed, and can also be started by hand
+# from the Actions tab ("Run workflow").
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  engine-test:
+    name: Engine self-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run the engine test
+        run: |
+          set +e
+          ( cmake -S . -B build-test -DKIOKUITO_BUILD_PLUGIN=OFF -DCMAKE_BUILD_TYPE=Release \
+            && cmake --build build-test -j 4 \
+            && ctest --test-dir build-test --output-on-failure -V ) > engine-test.log 2>&1
+          code=$?
+          tail -n 40 engine-test.log
+          # Result is also written as annotations (shown on the run page and readable through the API).
+          if [ $code -ne 0 ]; then
+            echo "::error::ENGINE-TEST: failed (exit code $code)"
+            grep -E "error|FAIL|tests:" engine-test.log | head -15 | while IFS= read -r line; do echo "::error::ENGINE-TEST: $line"; done
+            exit 1
+          fi
+          echo "::notice::ENGINE-TEST: $(grep -h 'engine tests:' engine-test.log | head -n 1)"
+          echo "::notice::FILE-TEST: $(grep -h 'file tests:' engine-test.log | head -n 1)"
+          grep -hE "^([0-9]+: )?(memory|cpu)" engine-test.log | while IFS= read -r line; do echo "::notice::ENGINE-LIMITS: $line"; done
+          grep -hE "^([0-9]+: )?(join|sweeps|pile-up|speed|random|files)" engine-test.log | while IFS= read -r line; do echo "::notice::ENGINE-TEST: $line"; done
+
+  # The same tests again under checkers that catch memory errors and two threads touching the same thing.
+  engine-checkers:
+    name: Engine under memory and thread checkers
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run
+        run: |
+          set +e
+          SRC="engine/src/TapeMemory.cpp engine/src/Deck.cpp engine/src/Engine.cpp engine/src/LoopFile.cpp engine/src/LoopLibrary.cpp"
+          FLAGS="-std=c++17 -O1 -g -Iengine/include -pthread"
+          ( g++ $FLAGS -fsanitize=address,undefined -fno-sanitize-recover=undefined engine/tests/engine_test.cpp $SRC -o engine-asan \
+            && g++ $FLAGS -fsanitize=address,undefined -fno-sanitize-recover=undefined engine/tests/file_test.cpp $SRC -o files-asan \
+            && g++ $FLAGS -fsanitize=thread engine/tests/file_test.cpp $SRC -o files-tsan \
+            && ./files-asan && ./files-tsan && KIOKUITO_NO_MEMORY_TEST=1 ./engine-asan 10 nocpu ) > checkers.log 2>&1
+          code=$?
+          tail -n 30 checkers.log
+          if [ $code -ne 0 ]; then
+            echo "::error::CHECKERS: failed (exit code $code)"
+            grep -E "error|ERROR|WARNING|FAIL|SUMMARY" checkers.log | head -15 | while IFS= read -r line; do echo "::error::CHECKERS: $line"; done
+            exit 1
+          fi
+          echo "::notice::CHECKERS: no memory errors, no thread errors"
+
+  plugin-check:
+    name: Plugin-layer check (no host)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run KiokuitoCheck
+        run: |
+          set +e
+          ( sudo apt-get update \
+            && sudo apt-get install -y libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxext-dev \
+                 libfreetype-dev libfontconfig1-dev libgl1-mesa-dev \
+            && cmake -S . -B build-check -DKIOKUITO_BUILD_PLUGIN=OFF -DKIOKUITO_BUILD_CHECK=ON -DCMAKE_BUILD_TYPE=Release \
+            && cmake --build build-check --target KiokuitoCheck -j 4 \
+            && BIN=$(find build-check -type f -name KiokuitoCheck -perm -u+x | head -n 1) \
+            && echo "running $BIN" && "$BIN" ) > plugin-check.log 2>&1
+          code=$?
+          tail -n 30 plugin-check.log
+          if [ $code -ne 0 ]; then
+            echo "::error::PLUGIN-CHECK: failed (exit code $code)"
+            grep -E "error|FAIL|plugin checks:" plugin-check.log | head -15 | while IFS= read -r line; do echo "::error::PLUGIN-CHECK: $line"; done
+            exit 1
+          fi
+          echo "::notice::PLUGIN-CHECK: $(grep -h 'plugin checks:' plugin-check.log | head -n 1)"
+          grep -hE "^(control list|title|drawing|panel:|saved project|bounce|heavy|plugin cpu)" plugin-check.log | while IFS= read -r line; do echo "::notice::PLUGIN-CHECK: $line"; done
+
+      - name: Pictures of the panel
+        run: |
+          BIN=$(find build-check -type f -name KiokuitoCheck -perm -u+x | head -n 1)
+          "$BIN" --snapshot panel-pictures
+          ls -l panel-pictures
+
+      - name: Upload the panel pictures
+        uses: actions/upload-artifact@v4
+        with:
+          name: panel-pictures
+          path: panel-pictures
+          if-no-files-found: error
+
+  build-macos:
+    name: Build AU + VST3 (macOS)
+    runs-on: macos-26     # Apple silicon runner; macos-14 is retired by GitHub on 2 Nov 2026
+    permissions:
+      contents: write     # only to put the finished package into a private draft release (last step)
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: |
+          set +e
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release > configure.log 2>&1; code=$?
+          tail -n 20 configure.log
+          if [ $code -ne 0 ]; then
+            echo "::error::CONFIGURE: failed (exit code $code)"
+            grep -iE "error" configure.log | head -10 | while IFS= read -r line; do echo "::error::CONFIGURE: $line"; done
+            exit 1
+          fi
+
+      - name: Build AU and VST3
+        run: |
+          set +e
+          cmake --build build --config Release --target Kiokuito_AU Kiokuito_VST3 -j 4 > build.log 2>&1; code=$?
+          tail -n 30 build.log
+          if [ $code -ne 0 ]; then
+            echo "::error::BUILD: failed (exit code $code)"
+            grep -E "error:|Error " build.log | head -15 | while IFS= read -r line; do echo "::error::BUILD: $line"; done
+            exit 1
+          fi
+          echo "::notice::BUILD: AU and VST3 compiled"
+
+      # The engine and the loop files on a real Mac: both the Apple Silicon and the Intel half.
+      - name: Engine and file tests on macOS
+        timeout-minutes: 20
+        run: |
+          set +e
+          cmake --build build --config Release --target kiokuito_engine_test kiokuito_file_test -j 4 > mac-tests.log 2>&1 || { tail -n 30 mac-tests.log; echo "::error::MAC-TESTS: did not compile"; exit 1; }
+          E=$(find build -type f -name kiokuito_engine_test -perm -u+x | head -n 1); F=$(find build -type f -name kiokuito_file_test -perm -u+x | head -n 1)
+          run_it () {   # $1 = name, rest = command
+            local name="$1"; shift
+            "$@" > one.log 2>&1; local code=$?
+            tail -n 5 one.log
+            if [ $code -ne 0 ]; then echo "::error::MAC-TESTS $name: failed ($code)"; grep FAIL one.log | head -10 | while IFS= read -r line; do echo "::error::MAC-TESTS $name: $line"; done; exit 1; fi
+            echo "::notice::MAC-TESTS $name: $(grep -h 'tests:' one.log | head -n 1)"
+          }
+          run_it "files, Apple Silicon" "$F"
+          run_it "engine, Apple Silicon" "$E" 5 nocpu
+          if arch -x86_64 /usr/bin/true 2>/dev/null; then
+            run_it "files, Intel" arch -x86_64 "$F"
+            run_it "engine, Intel" arch -x86_64 "$E" 5 nocpu
+          else
+            echo "::notice::MAC-TESTS Intel: not run (this runner cannot run Intel code)"
+          fi
+
+      - name: Locate the built plugins
+        id: find
+        run: |
+          AU=$(find build -type d -name "KIOKUITO.component" | head -n 1)
+          VST3=$(find build -type d -name "KIOKUITO.vst3" | head -n 1)
+          echo "AU:   $AU"
+          echo "VST3: $VST3"
+          test -n "$AU"   || { echo "AU bundle not found";   exit 1; }
+          test -n "$VST3" || { echo "VST3 bundle not found"; exit 1; }
+          echo "au=$AU"     >> "$GITHUB_OUTPUT"
+          echo "vst3=$VST3" >> "$GITHUB_OUTPUT"
+
+      - name: Check the build is universal (Apple Silicon + Intel)
+        run: |
+          for bin in "${{ steps.find.outputs.au }}/Contents/MacOS/KIOKUITO" "${{ steps.find.outputs.vst3 }}/Contents/MacOS/KIOKUITO"; do
+            ARCHS="$(lipo -archs "$bin")"
+            echo "$bin: $ARCHS"
+            case "$ARCHS" in *x86_64*) ;; *) echo "::error::UNIVERSAL: no Intel slice ($ARCHS)"; exit 1;; esac
+            case "$ARCHS" in *arm64*) ;; *) echo "::error::UNIVERSAL: no Apple Silicon slice ($ARCHS)"; exit 1;; esac
+          done
+          echo "::notice::UNIVERSAL: arm64 and x86_64; oldest macOS $(vtool -show-build "${{ steps.find.outputs.au }}/Contents/MacOS/KIOKUITO" | awk '/minos/ {print $2}' | tr '\n' ' ')"
+
+      - name: Sign (ad-hoc, so Apple Silicon Macs will load it)
+        run: |
+          codesign --force --deep --sign - "${{ steps.find.outputs.au }}"
+          codesign --force --deep --sign - "${{ steps.find.outputs.vst3 }}"
+          codesign --verify --deep --strict --verbose=2 "${{ steps.find.outputs.au }}"
+          codesign --verify --deep --strict --verbose=2 "${{ steps.find.outputs.vst3 }}"
+
+      # auval and pluginval are hard gates: if either fails, the build is red and no package is made.
+      - name: Apple's AU validator (auval)
+        timeout-minutes: 15
+        run: |
+          set +e
+          mkdir -p "$HOME/Library/Audio/Plug-Ins/Components"
+          cp -R "${{ steps.find.outputs.au }}" "$HOME/Library/Audio/Plug-Ins/Components/"
+          killall -9 AudioComponentRegistrar 2>/dev/null
+          sleep 3
+          # The Apple Silicon half, then (if the runner has Rosetta) the Intel half, as the Intel Mac would load it.
+          run_auval () {   # $1 = name in the results, $2 = log, rest = how to start auval
+            local name="$1" log="$2"; shift 2
+            "$@" -v aumf Kiok Pdot > "$log" 2>&1; local code=$?
+            tail -n 20 "$log"
+            # Result is also written as annotations (shown on the run page and readable through the API).
+            if [ $code -eq 0 ] && grep -q "AU VALIDATION SUCCEEDED" "$log"; then
+              echo "::notice::AUVAL $name: AU VALIDATION SUCCEEDED"
+            else
+              echo "::error::AUVAL $name: did not succeed (auval exit code $code)"
+              grep -iE "fail|error|cannot|not found" "$log" | head -8 | while IFS= read -r line; do echo "::error::AUVAL $name: $line"; done
+              exit 1
+            fi
+          }
+          run_auval "Apple Silicon" auval.log auval
+          if arch -x86_64 /usr/bin/true 2>/dev/null; then
+            run_auval "Intel" auval-intel.log arch -x86_64 /usr/bin/auval
+          else
+            echo "::notice::AUVAL Intel: not run (this runner cannot run Intel code)"
+          fi
+
+      # pluginval (Tracktion's open-source plugin validator) checks the AU and the VST3 the way hosts use them: loading,
+      # parameters, saving and restoring state, different buffer sizes and sample rates. A failure fails the build.
+      - name: pluginval (AU and VST3)
+        timeout-minutes: 20
+        run: |
+          set +e
+          curl -sSL --retry 5 --retry-all-errors -o pluginval.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_macOS.zip
+          unzip -q -o pluginval.zip -d pluginval-bin
+          PV="$(find pluginval-bin -type f -name pluginval -perm -u+x | head -n 1)"
+          echo "pluginval binary: $PV"
+          test -n "$PV" || { echo "::error::PLUGINVAL: could not download pluginval"; exit 1; }
+          "$PV" --version 2>&1 | head -n 1 | while IFS= read -r line; do echo "::notice::PLUGINVAL version: $line"; done
+          failed=0
+          for kind in AU VST3; do
+            if [ "$kind" = "AU" ]; then TARGET="$HOME/Library/Audio/Plug-Ins/Components/KIOKUITO.component"; else TARGET="${{ steps.find.outputs.vst3 }}"; fi
+            "$PV" --strictness-level 5 "$TARGET" > "pluginval-$kind.log" 2>&1; code=$?
+            tail -n 25 "pluginval-$kind.log"
+            if [ $code -eq 0 ]; then
+              echo "::notice::PLUGINVAL $kind: passed at strictness level 5"
+            else
+              failed=1
+              echo "::error::PLUGINVAL $kind: failed (exit code $code)"
+              grep -iE "fail|error|crash|assert" "pluginval-$kind.log" | head -12 | while IFS= read -r line; do echo "::error::PLUGINVAL $kind: $line"; done
+            fi
+          done
+          exit $failed
+
+      - name: Package
+        run: |
+          mkdir -p KIOKUITO-macOS
+          cp -R "${{ steps.find.outputs.au }}"   KIOKUITO-macOS/
+          cp -R "${{ steps.find.outputs.vst3 }}" KIOKUITO-macOS/
+          cp auval.log auval-intel.log KIOKUITO-macOS/ 2>/dev/null || true
+          cp pluginval-AU.log pluginval-VST3.log KIOKUITO-macOS/ 2>/dev/null || true
+          cat > KIOKUITO-macOS/INSTALL.txt <<'TXT'
+          1. Unzip.
+          2. Open Terminal and run:   xattr -dr com.apple.quarantine ~/Downloads/KIOKUITO-macOS/*
+             (adjust the path if you unzipped elsewhere; this clears the "downloaded from internet" block)
+          3. Copy "KIOKUITO.component" to  ~/Library/Audio/Plug-Ins/Components/
+             Copy "KIOKUITO.vst3"       to  ~/Library/Audio/Plug-Ins/VST3/
+          4. In Logic: Settings > Plug-in Manager > rescan. KIOKUITO is an audio effect: Audio FX > Audio Units > particledots > KIOKUITO.
+          TXT
+          # Easy installer for Logic (double-click; same file in every plugin)
+          cp tools/install/Install-Unofficial-Plugin.command KIOKUITO-macOS/
+          chmod +x KIOKUITO-macOS/Install-Unofficial-Plugin.command
+          printf '\nEASY INSTALL (Logic, Audio Unit): double-click Install-Unofficial-Plugin.command in this folder. It asks for your Mac password once.\n' >> KIOKUITO-macOS/INSTALL.txt
+          [ -x KIOKUITO-macOS/Install-Unofficial-Plugin.command ] || { echo "::error::PACKAGE missing Install-Unofficial-Plugin.command"; exit 1; }
+          # the shared installer must be byte-identical to the one in the other particledots plugins
+          SUM=$(shasum -a 256 KIOKUITO-macOS/Install-Unofficial-Plugin.command | cut -d' ' -f1)
+          [ "$SUM" = "ac1a10cd15b0c9ea70cc6556f8c7f59569f5cae31444f3f7bc4a170b052c37c1" ] || { echo "::error::PACKAGE installer differs from the shared one ($SUM)"; exit 1; }
+          echo "::notice::PACKAGE installer identical to the shared one"
+          [ -f KIOKUITO-macOS/INSTALL.txt ] || { echo "::error::PACKAGE missing INSTALL.txt"; exit 1; }
+          ditto -c -k --keepParent KIOKUITO-macOS KIOKUITO-macOS.zip
+          ls -l KIOKUITO-macOS KIOKUITO-macOS.zip
+          # Package contents are also written as annotations (readable through the API).
+          echo "::notice::PACKAGE archs: $(lipo -archs KIOKUITO-macOS/KIOKUITO.component/Contents/MacOS/KIOKUITO)"
+          unzip -Z KIOKUITO-macOS.zip | grep -E "Install-Unofficial|INSTALL.txt|auval.log|Contents/MacOS/KIOKUITO$" | while IFS= read -r line; do echo "::notice::ZIP: $line"; done
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: KIOKUITO-macOS
+          path: KIOKUITO-macOS.zip
+          if-no-files-found: error
+
+      # A second way to get the package, besides the Actions page: a private DRAFT release (only people with
+      # access to the repo can see it) holding the same zip. Older drafts of this kind are removed first.
+      # A failure here never fails the build.
+      - name: Private draft release with the package
+        if: github.event_name != 'pull_request'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for id in $(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[] | select(.draft and (.name | startswith("KIOKUITO test build"))) | .id'); do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id"
+          done
+          gh release create "test-build-${GITHUB_RUN_NUMBER}" KIOKUITO-macOS.zip --draft --target "$GITHUB_SHA" \
+            --title "KIOKUITO test build ${GITHUB_RUN_NUMBER} (${GITHUB_SHA::7})" \
+            --notes "Same package as the KIOKUITO-macOS artifact of this run. Draft: not public."
+          echo "::notice::DRAFT-RELEASE: created test-build-${GITHUB_RUN_NUMBER}"

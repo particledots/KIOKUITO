@@ -1,0 +1,175 @@
+#include <kiokuito/Engine.h>
+
+namespace kiokuito
+{
+
+Engine::Engine() : decks { Deck (pool, stamps), Deck (pool, stamps) } { prepare (48000.0); }
+Engine::~Engine() = default;
+
+bool Engine::audioRunning() const { return nowMs() - lastAudio.load() < 250; }
+
+void Engine::prepare (double sampleRate)
+{
+    const Lock lock (busy);
+    rate = sampleRate;
+    glide = 1.0 - std::exp (-1.0 / (0.008 * rate));
+    for (auto& d : decks) d.prepare (rate);
+    first = true;
+    freshStart = true;
+}
+
+// Takes the control values for this block: Link, the levels, the feeds.
+void Engine::passOn (const Params& p)
+{
+    prm = p;
+    if (decks[0].empty() && decks[1].empty()) maxNow = p.maxMinutes <= 3 ? 3 : 5;
+    const bool joined = p.link && ! linked;
+    linked = p.link;
+    const DeckParams* use[2] = { &p.deck[0], p.link ? &p.deck[0] : &p.deck[1] };
+    for (int d = 0; d < 2; ++d)
+    {
+        decks[d].setParams (*use[d], maxNow.load());
+        const int src = linked ? 0 : d;
+        decks[d].setDrag (dragHeld[src].load(), dragRate[src].load());
+    }
+    aligning = joined || (aligning && linked);
+
+    float share[2], sum = 0.0f, dryT = 0.0f;
+    for (int d = 0; d < 2; ++d)
+    {
+        const float x = crossGain (p.auxIn, d), y = crossGain (p.auxOut, d);
+        in_[d].t = x * inputGain (use[d]->inLevel);
+        out_[d].t = outputGain (use[d]->outLevel);
+        cross_[d].t = y;
+        share[d] = x * y;
+        sum += share[d];
+        dryT += share[d] * inputGain (use[d]->inLevel) * out_[d].t;
+    }
+    dry.t = dryT / std::max (1.0f, sum);              // the track is heard once, however many decks it goes through
+    feed[0].t = p.feedBA;                             // into deck A
+    feed[1].t = p.feedAB;
+    if (first)
+    {
+        for (auto* s : { &in_[0], &in_[1], &out_[0], &out_[1], &cross_[0], &cross_[1], &dry, &feed[0], &feed[1] }) s->v = s->t;
+        first = false;
+    }
+}
+
+void Engine::serve()
+{
+    int b[2] = { buttons_[0].exchange (0), buttons_[1].exchange (0) };
+    if (linked) b[1] = b[0];
+    for (int d = 0; d < 2; ++d)
+    {
+        if (b[d] != 0) decks[d].press (b[d]);
+        if (auto* s = wanted[d].load (std::memory_order_acquire))
+        {
+            decks[d].contents().give (*s);
+            wanted[d].store (nullptr, std::memory_order_release);
+        }
+        if (decks[d].loadDone())
+            if (auto* s = incoming[d].exchange (nullptr)) decks[d].load (s);
+    }
+}
+
+void Engine::process (const float* inL, const float* inR, float* outL, float* outR, int n, Transport t)
+{
+    if (n <= 0) return;
+    const Lock lock (busy);
+    const auto now = nowMs();
+    if (now - lastAudio.load() > 250) freshStart = true;        // Logic may stop calling when it is stopped: playing now is a new start
+    lastAudio.store (now);
+    passOn (next);
+    serve();
+
+    // Logic starts: the loops start from Start. Logic stops: the tape stops too (Rec or Retrig then sets it off by itself).
+    if (prm.onPlay == KeepGoing || ! t.known) for (auto& d : decks) d.resume();
+    else
+    {
+        if (t.playing && (! transportSeen || ! wasPlaying || freshStart)) for (auto& d : decks) d.restart();
+        if (! t.playing && (! transportSeen || wasPlaying)) for (auto& d : decks) d.pause();
+    }
+    if (t.known) { wasPlaying = t.playing; transportSeen = true; }
+    freshStart = false;
+
+    for (int i = 0; i < n; ++i)
+    {
+        float l = inL[i], r = inR != nullptr ? inR[i] : l;
+        if (! std::isfinite (l)) l = 0.0f;
+        if (! std::isfinite (r)) r = 0.0f;
+        const float o[2] = { out_[0].next (glide), out_[1].next (glide) };
+        const float before[2][2] = { { loop[0][0] * o[0], loop[0][1] * o[0] }, { loop[1][0] * o[1], loop[1][1] * o[1] } };
+        if (aligning) aligning = ! decks[1].alignTo (decks[0]);
+        const float d = dry.next (glide);
+        float sl = d * l, sr = d * r;
+        for (int k = 0; k < 2; ++k)
+        {
+            const float g = in_[k].next (glide), f = feed[k].next (glide), y = cross_[k].next (glide);
+            decks[k].tick (g * l + f * before[1 - k][0], g * r + f * before[1 - k][1], loop[k][0], loop[k][1]);
+            sl += y * o[k] * loop[k][0];
+            sr += y * o[k] * loop[k][1];
+        }
+        outL[i] = sl;
+        if (outR != nullptr) outR[i] = sr;
+    }
+    for (auto& k : decks) k.endBlock();
+}
+
+void Engine::idle (const Params& p)
+{
+    if (! audioRunning())
+    {
+        const Lock lock (busy);
+        if (! audioRunning())
+        {
+            passOn (p);
+            serve();
+            for (auto& d : decks) d.idle();
+        }
+    }
+    // Loads the decks have taken are let go here (the deck holds the sound itself by now).
+    std::shared_ptr<Shot> done[4];
+    const std::lock_guard<std::mutex> g (askLock);
+    const Lock lock (busy);
+    for (int d = 0; d < 2; ++d)
+        if (incoming[d].load() == nullptr && decks[d].loadDone()) { done[2 * d].swap (held[d]); done[2 * d + 1].swap (heldBefore[d]); }
+}
+
+std::shared_ptr<Shot> Engine::snapshot (int d)
+{
+    const std::lock_guard<std::mutex> g (askLock);
+    auto s = std::make_shared<Shot>();
+    wanted[d].store (s.get(), std::memory_order_release);
+    for (int i = 0; i < 100 && audioRunning(); ++i)
+    {
+        if (wanted[d].load (std::memory_order_acquire) == nullptr) break;
+        std::this_thread::sleep_for (std::chrono::milliseconds (1));
+    }
+    if (wanted[d].load (std::memory_order_acquire) != nullptr)
+    {
+        const Lock lock (busy);
+        serve();
+    }
+    return s->length > 0 ? s : nullptr;
+}
+
+void Engine::load (int d, std::shared_ptr<Shot> shot)
+{
+    if (shot == nullptr) return;
+    const std::lock_guard<std::mutex> g (askLock);
+    // Two loads close together: the later one counts. The one before stays alive a little longer, in case the deck has it.
+    if (incoming[d].load() != nullptr)
+    {
+        const Lock lock (busy);
+        incoming[d].store (nullptr);
+    }
+    {
+        const Lock lock (busy);
+        if (! decks[d].loadDone()) decks[d].load (nullptr);
+        incoming[d].store (shot.get());
+        heldBefore[d] = std::move (held[d]);
+        held[d] = std::move (shot);
+    }
+}
+
+} // namespace kiokuito
