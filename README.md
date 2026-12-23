@@ -73,11 +73,12 @@ Double-click a knob to return it to its default; hold Shift while dragging for f
 
 ## Memory and CPU
 
-Memory is claimed only as sound is recorded: an empty KIOKUITO's engine holds about 4 MB, two full five-minute loops 235 MB,
-and with complete Undo copies of both 466 MB (at 48 kHz; twice that at 96 kHz). The build fails above 30 MB empty or 500 MB full.
+Memory is claimed only as sound is recorded: an empty KIOKUITO's engine holds about 4 MB, two full five-minute loops about 240 MB,
+and with complete Undo copies of both 470 to 480 MB (at 48 kHz; twice that at 96 kHz). The build fails above 30 MB empty or 500 MB full.
 
-CPU limits, measured on GitHub's machine, in % of one core: 2% for everyday use with both decks overdubbing, 4% for the most
-extreme setting (both decks overdubbing backwards at 3.5x). The measured numbers are on each Actions run (ENGINE-LIMITS).
+CPU, measured on GitHub's machine, in % of one core: 0.2% with both decks playing, 0.3% with both overdubbing, 1% at the most
+extreme setting (both decks overdubbing backwards at 3.5x). The build fails above 2%. The measured numbers are on each Actions
+run (ENGINE-LIMITS).
 
 ## How the module maps to the plugin
 

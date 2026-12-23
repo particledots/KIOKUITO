@@ -1,5 +1,7 @@
 #include <kiokuito/Engine.h>
 
+#include <cstdlib>
+
 namespace kiokuito
 {
 
@@ -77,7 +79,10 @@ void Engine::process (const float* inL, const float* inR, float* outL, float* ou
     if (n <= 0) return;
     const Lock lock (busy);
     const auto now = nowMs();
-    if (now - lastAudio.load() > 250) freshStart = true;        // Logic may stop calling when it is stopped: playing now is a new start
+    // Logic may stop calling when it is stopped, without a word: playing now is then a new start. But a mere hiccup while
+    // playing (the song goes on exactly where it was) is not.
+    if (now - lastAudio.load() > 250 && (t.position < 0 || expected < 0 || std::llabs (t.position - expected) > 4096)) freshStart = true;
+    expected = t.known && t.playing && t.position >= 0 ? t.position + n : -1;
     lastAudio.store (now);
     passOn (next);
     serve();
@@ -86,6 +91,7 @@ void Engine::process (const float* inL, const float* inR, float* outL, float* ou
     if (prm.onPlay == KeepGoing || ! t.known) for (auto& d : decks) d.resume();
     else
     {
+        if (t.playing && transportSeen && wasPlaying && freshStart) for (auto& d : decks) d.pause();      // (it was stopped in between)
         if (t.playing && (! transportSeen || ! wasPlaying || freshStart)) for (auto& d : decks) d.restart();
         if (! t.playing && (! transportSeen || wasPlaying)) for (auto& d : decks) d.pause();
     }

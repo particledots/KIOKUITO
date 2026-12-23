@@ -467,6 +467,14 @@ static void testBounce()
     // (the same input clock in both, so the same input)
     const auto one = bounce(), two = bounce();
     CHECK (one == two && rmsOf (one, 0, one.size()) > 0.05, "two bounces of a project, with automation and recording, are the same to the last bit");
+    // A bounce begun the moment the project is opened has the loops from its first sample
+    {
+        Runner b (48000.0, 512);
+        b.proc.setNonRealtime (true);
+        openProject (b.proc, project);
+        b.run (4096);
+        CHECK (rmsOf (b.out, 1024, 4096) > 0.05, "a bounce right after opening the project waits for its loops (%g)", rmsOf (b.out, 1024, 4096));
+    }
     std::printf ("bounce: two decks recorded %.0f times faster than real time without losing a sample; two bounces identical\n", 120.0 / took);
 }
 

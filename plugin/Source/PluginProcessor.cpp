@@ -139,8 +139,11 @@ void KiokuitoAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
         {
             t.known = true;
             t.playing = pos->getIsPlaying();
+            if (const auto s = pos->getTimeInSamples()) t.position = *s;
         }
     engine.setParams (readParams());
+    // A bounce that starts right after the project was opened waits until its loops are there (it may: it is not real time).
+    if (isNonRealtime() && library.projectLoading()) library.waitForWrites();
 
     // The inputs and the output share memory, so the inputs are copied out first (in pieces, should a block be over-long).
     auto in = getBusBuffer (buffer, true, 0);
@@ -183,6 +186,7 @@ void KiokuitoAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
             auto* o = out.getWritePointer (0) + from;
             for (int i = 0; i < n; ++i) o[i] = 0.5f * (inL[(size_t) i] + inR[(size_t) i]);
         }
+        if (t.position >= 0) t.position += n;
         from += n;
     }
     for (int c = 2; c < numOut; ++c) out.clear (c, 0, total);

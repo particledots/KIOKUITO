@@ -15,7 +15,7 @@
 
 namespace kiokuito
 {
-    struct Transport { bool known = false, playing = false; };
+    struct Transport { bool known = false, playing = false; int64_t position = -1; };     // position: samples into the song, -1 = not told
 
     class Engine
     {
@@ -64,6 +64,7 @@ namespace kiokuito
 
         std::atomic<bool> busy { false };
         std::atomic<int64_t> lastAudio { -100000 };
+        int64_t expected = -1;                            // the song position the next block should have
         Params next, prm;
         bool linked = false, aligning = false, first = true, wasPlaying = false, transportSeen = false, freshStart = true;
         std::atomic<int> maxNow { 5 };

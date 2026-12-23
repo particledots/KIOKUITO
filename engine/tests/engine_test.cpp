@@ -530,6 +530,18 @@ static void testTransport()
         std::this_thread::sleep_for (std::chrono::milliseconds (300)); g.run (64);
         CHECK (g.e.view (0).headSeconds < 0.01, "playing after a gap: the loop starts from Start (%g)", g.e.view (0).headSeconds.load());
     }
+    // The same with the song position known: a hiccup while playing changes nothing; stopped and started elsewhere is a new start
+    {
+        Rig g; g.t.known = g.t.playing = true; g.t.position = 0;
+        auto go = [&g] (long n) { for (; n > 0; n -= 64) { g.run (64); g.t.position += 64; } };
+        g.p.deck[0].rec = true; go (30016); g.p.deck[0].rec = false; go (12800);
+        std::this_thread::sleep_for (std::chrono::milliseconds (300)); go (64);
+        CHECK (std::fabs (g.e.view (0).headSeconds - 12864.0 / 48000.0) < 1e-6, "a hiccup: the loop carries on (%g)", g.e.view (0).headSeconds * 48000.0);
+        g.p.deck[1].rec = true; go (20032);
+        std::this_thread::sleep_for (std::chrono::milliseconds (300)); g.t.position = 480000; go (64);
+        CHECK (g.e.view (0).headSeconds < 0.01, "started from another place in the song: from Start");
+        CHECK (g.e.takeRecordStopped (1) && std::fabs (g.e.view (1).loopSeconds - 20032.0 / 48000.0) < 1e-3, "and a recording that was running when Logic stopped is a loop (%g s)", g.e.view (1).loopSeconds.load());
+    }
     // Two bounces are identical, whatever was going on before
     auto bounce = [] (Rig& q) { q.e.prepare (48000.0); q.t.known = q.t.playing = true; const long c = q.now(); q.run (100000); return std::vector<float> (q.outL.begin() + c, q.outL.end()); };
     Rig q (48000.0, 512);
@@ -763,8 +775,8 @@ static void testCpu()
         std::printf ("cpu %-46s %.2f%% of one core\n", name, best);
         return best;
     };
-    // Limits: 2% for everyday use, both decks overdubbing included; 4% for the most extreme setting there is.
-    constexpr double kLimit = 2.0, kExtremeLimit = 4.0;
+    // Limit: 2%, for everyday use and for the most extreme setting there is.
+    constexpr double kLimit = 2.0, kExtremeLimit = 2.0;
     double everyday = measure ("both decks playing at 1x:", [] (Params&) {}, false);
     everyday = std::max (everyday, measure ("both decks overdubbing at 1x, feeding:", [] (Params& p) { p.feedAB = p.feedBA = 0.5f; }, true));
     everyday = std::max (everyday, measure ("both decks at 0.7x:", [] (Params& p) { p.deck[0].speed = p.deck[1].speed = 0.37f; }, false));

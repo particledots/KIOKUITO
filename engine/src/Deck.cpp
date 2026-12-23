@@ -395,7 +395,8 @@ void Deck::restart()
 
 void Deck::pause()
 {
-    if (state != Idle) { recordStopped = true; if (state == First) stopRecording (true); else recCancel = true; }
+    if (state != Idle) { recordStopped = true; if (state == First) stopRecording (false); else recCancel = true; }
+    finishTail();                                    // (what comes next is not the rest of this loop)
     paused = true;
 }
 

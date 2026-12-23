@@ -347,7 +347,8 @@ void LoopLibrary::fromProject (int d, const ProjectLink& link)
         loadingName[d] = nameOf (link.now.path);
         loadingStamp[d] = 0;
     }
-    ask ([this, d, link, mine] { restoreNow (d, link, mine, true); });
+    ++loadsWaiting;
+    ask ([this, d, link, mine] { restoreNow (d, link, mine, true); --loadsWaiting; });
 }
 
 void LoopLibrary::restoreNow (int d, ProjectLink link, unsigned mine, bool search)

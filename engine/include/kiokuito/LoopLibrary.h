@@ -62,6 +62,10 @@ namespace kiokuito
 
         void tick();                                      // a few times a second
         void waitForWrites();                             // until everything asked for so far is done
+        bool projectLoading() const                       // loops of the project are still being read
+        {
+            return loadsWaiting.load() > 0;
+        }
 
         // For the tests: what the disk says it has free.
         std::function<uint64_t (const std::string&)> freeBytes;
@@ -85,6 +89,7 @@ namespace kiokuito
         std::map<uint64_t, Record> records;               // by version stamp
         Link lastDone[2];
         ProjectLink pending[2], missing[2];
+        std::atomic<int> loadsWaiting { 0 };
         unsigned turn[2] { 0, 0 };                        // goes up with every load, so an older one still on its way is dropped
         std::string loadingName[2];
         uint64_t loadingStamp[2] { 0, 0 };
