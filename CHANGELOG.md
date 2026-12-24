@@ -7,8 +7,8 @@
 - Notes from MIDI: Pitch, Pitch + retrigger, Held notes (chords of up to four), with a Root note. They reach KIOKUITO in the
   instrument slot, not in an Audio FX slot; the panel says so while none has come.
 - The PRESET menu: Init and eight presets. They never touch the loops.
-- No control was added, renamed or moved. Projects of 0.1.0 and 0.2.0 sound the same to the last bit. Tape and Notes did
-  nothing before, so in projects of 0.1.0 and 0.2.0 they open at 0% and Off.
+- No control was added, renamed or moved. Projects of 0.2.0 sound the same to the last bit, those of 0.1.0 within
+  rounding (below 1 in a million). Tape and Notes did nothing before, so in projects of 0.1.0 and 0.2.0 they open at 0% and Off.
 
 ## 0.2.0 — milestone 2 (tested in Logic on both Macs, 23 December 2026: works, no issues)
 

@@ -207,7 +207,8 @@ Every push runs the **Build KIOKUITO** workflow (GitHub Actions). Nothing is com
    other through it stay bounded; every note in tune and on its sample, chords, held keys, overdubs with notes, Link; no clicks
    in 18 more kinds of automation.
    **Projects of 0.1.0 and 0.2.0 sound the same**: today's engine beside the engines of both, compared sample by sample through
-   random use of every control they had (measured: the same to the last bit).
+   random use of every control they had (measured: 0.2.0 the same to the last bit, 0.1.0 within rounding, below one part in a
+   million).
 2. **Loop file test** (same machines): WAV formats and damaged files, disk full, folder gone, moved and renamed files, the
    project's links, several copies of the plugin, saving while recording, the Old loops list and the Trash; also under
    memory- and thread-error checkers.
