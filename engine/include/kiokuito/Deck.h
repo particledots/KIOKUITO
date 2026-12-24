@@ -111,7 +111,7 @@ namespace kiokuito
             bool  inStep = true;             // runs at the deck's speed (Four); else at its own (FourFree)
             float duck = 1.0f;               // steps aside while it crosses the recording head at another speed
             unsigned born = 0;
-            TapeReader reader;
+            TapeReader reader { true };
         };
         struct Pending { int64_t frame; float l, r, w, keep; double odo; };
 
@@ -198,6 +198,7 @@ namespace kiokuito
         static constexpr int kExtras = 8;            // three older playheads, and some on their way out
         Extra extra[kExtras];
         TapeReader second;                           // for the old place while it runs at another speed
+        TapeReader among { true };                   // for the deck's own playhead while it is one of several
         int extras = 0;                              // how many are live
         unsigned births = 0;
         float limiting = 0.0f;                       // several playheads together are held below full scale

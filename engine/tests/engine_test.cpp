@@ -929,6 +929,24 @@ static void testHeads()
     CHECK (r.e.view (0).heads == 1 && r.e.view (0).state == DeckView::Playing, "after Erase: one playhead");
 }
 
+static void testQuickReader()
+{
+    // The reader of several playheads against the exact one: the same sound, far below hearing
+    ChunkPool pool; Shot shot; std::vector<float> l (40000), h (40000); const auto a = noise (59, 0.5f), b = noise (58, 0.5f);
+    for (long i = 0; i < 40000; ++i) { l[(size_t) i] = a (i); h[(size_t) i] = b (i); }
+    shot.append (l.data(), h.data(), 40000); shot.length = 40000; shot.rate = 48000.0; shot.stamp = 1;
+    Tape tape; tape.take (shot, pool);
+    double worst = 0;
+    for (double stride : { 1.5, 1.7, 2.0, 3.48, 4.0, 8.7, 17.4 })
+    {
+        TapeReader exact, quick (true);
+        for (int i = 0; i < 1500; ++i) { const double at = 1000.0 + 0.7137 * i * stride; float x, y, u, v; exact.read (tape, at, stride, x, y); quick.read (tape, at, stride, u, v); worst = std::max (worst, (double) std::max (std::fabs (x - u), std::fabs (y - v))); }
+    }
+    tape.clear (pool);
+    CHECK (worst < 3.0e-5, "the quick reader differs by %g", worst);
+    std::printf ("speed of 1.5x and more, several playheads: %.0f dB from the exact reader\n", 20.0 * std::log10 (worst + 1e-12));
+}
+
 static void testQuantise()
 {
     for (int entry = 1; entry <= 10; ++entry)
@@ -1259,7 +1277,7 @@ int main (int argc, char** argv)
     if (std::getenv ("KIOKUITO_NO_MEMORY_TEST") == nullptr) testMemory();     // (checkers use memory of their own)
     testDry(); testFirstLoop(); testJoin(); testSpeed(); testSweeps(); testOverdub(); testPileUp(); testFeed(); testUndo(); testLink();
     testTransport(); testMaxLength(); testOtherRate(); testShots(); testBadInput();
-    testMonitor(); testOneShotRecord(); testOneShotPlay(); testHeads(); testQuantise(); testGrid(); testClock(); testSlew(); testNewSweeps(); testNewTogether();
+    testMonitor(); testOneShotRecord(); testOneShotPlay(); testHeads(); testQuickReader(); testQuantise(); testGrid(); testClock(); testSlew(); testNewSweeps(); testNewTogether();
     testMayhem (soak); if (cpu) testCpu();
     std::printf ("engine tests: %d checks, %d failed\n", checks, failures);
     return failures == 0 ? 0 : 1;

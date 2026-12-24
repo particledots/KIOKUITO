@@ -1010,11 +1010,12 @@ void Deck::tick (float inL, float inR, float& outL, float& outR)
 
     if (! silentHead)
     {
-        readHead (reader, head, stride, outL, outR, own.bare);
+        auto& mine = extras > 0 && prm.heads != OneHead ? among : reader;
+        readHead (mine, head, stride, outL, outR, own.bare);
         if (cross < 1.0f)
         {
             float l, r;
-            readHead (freeSpeeds() ? second : reader, old, std::fabs (oldDelta), l, r);
+            readHead (freeSpeeds() ? second : mine, old, std::fabs (oldDelta), l, r);
             outL = l + cross * (outL - l);
             outR = r + cross * (outR - r);
         }

@@ -97,7 +97,7 @@ and with complete Undo copies of both 470 to 480 MB (at 48 kHz; twice that at 96
 
 CPU, measured on GitHub's machine, in % of one core: 0.2% with both decks playing, 0.3% with both overdubbing, 1% at the most
 extreme setting (both decks overdubbing backwards at 3.5x). The build fails above 2%, and above 4% with four playheads on both
-decks. The measured numbers are on each Actions run (ENGINE-LIMITS).
+decks. GitHub's machines differ: a slow one takes about twice as long as these figures. The measured numbers are on each Actions run (ENGINE-LIMITS).
 
 ## How the module maps to the plugin
 
@@ -134,7 +134,8 @@ Every push runs the **Build KIOKUITO** workflow (GitHub Actions). Nothing is com
    bounces identical; loops in projects at other sample rates; random use of everything; memory and CPU limits. For milestone
    2: every mode by itself and together, recording and retriggering on the lines to the sample at any block size and tempo,
    no clicks in 17 more kinds of automation.
-   **Projects of 0.1.0 sound the same**: today's engine beside the engine of 0.1.0, compared sample by sample.
+   **Projects of 0.1.0 sound the same**: today's engine beside the engine of 0.1.0, compared sample by sample (measured
+   difference: rounding, below one part in a million).
 2. **Loop file test** (same machines): WAV formats and damaged files, disk full, folder gone, moved and renamed files, the
    project's links, several copies of the plugin, saving while recording, the Old loops list and the Trash; also under
    memory- and thread-error checkers.

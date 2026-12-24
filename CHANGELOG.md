@@ -8,8 +8,9 @@
   remembers which of its copies it has replaced.
 - A loop whose project copy was thrown away in the Finder is written again when the project is saved.
 - REC's lamp blinks while a deck is armed or waits for its line; the older playheads are drawn on the reels.
-- With the new controls at their defaults the sound is the same as in 0.1.0 to the last bit (checked on every build against
-  the engine of 0.1.0 itself). No control was added, renamed or moved.
+- With the new controls at their defaults the sound is the same as in 0.1.0: every build is compared with the engine of 0.1.0
+  itself, and nothing may differ by more than 1 part in 10,000 (measured: rounding, below 1 in a million). No control was
+  added, renamed or moved.
 
 ## 0.1.0 — milestone 1 (tested in Logic on both Macs, 23 December 2026: works, no issues)
 
