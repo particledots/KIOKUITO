@@ -95,6 +95,9 @@ public:
     std::function<void (int)> onZoomChosen;
     std::function<void()> onOldLoops;
     juce::ComboBox& getZoomMenu() { return zoomMenu; }
+    juce::ComboBox& getPresetMenu() { return presetMenu; }
+    juce::PopupMenu rootMenu() const;
+    void chooseRoot (int note);
 
     // For the check program
     juce::Component& getBackdrop() { return backdrop; }
@@ -122,16 +125,17 @@ private:
 
     static void paintArt (juce::Graphics&);
     void timerCallback() override;
-    void keep (const juce::String& name, std::unique_ptr<juce::Component>, juce::Rectangle<float>, bool later = false);
-    void knob (const juce::String& id, float cx, float cy, float ring, bool later = false);
+    void keep (const juce::String& name, std::unique_ptr<juce::Component>, juce::Rectangle<float>);
+    void knob (const juce::String& id, float cx, float cy, float ring);
     void segs (const juce::String& id, juce::StringArray labels, juce::Rectangle<float>, KkSegments::Kind, float rowH = 15.0f);
-    void menu (const juce::String& id, juce::Rectangle<float>, const juce::StringArray& shorter = {}, bool later = false);
+    void menu (const juce::String& id, juce::Rectangle<float>, const juce::StringArray& shorter = {});
     void button (const juce::String& id, float cx, float cy, bool latching);
-    KkPush& push (const juce::String& name, const juce::String& label, juce::Rectangle<float>, std::function<void()>, bool later = false);
+    KkPush& push (const juce::String& name, const juce::String& label, juce::Rectangle<float>, std::function<void()>);
     void value (const juce::String& id, float cx, float y, float width, std::function<juce::String()> text);
     void buildDeck (int deck);
     void updateDimming();
     void updateLamps();
+    void updateMenus();
     juce::RangedAudioParameter& param (const juce::String& id) const;
     float raw (const juce::String& id) const;
     void chooseLoop (int deck);
@@ -144,7 +148,9 @@ private:
     std::vector<std::pair<juce::String, juce::Component*>> byId;
     std::vector<Live> lives;
     juce::Array<juce::Rectangle<int>> tickAreas;
-    juce::ComboBox zoomMenu, presetMenu;
+    struct PresetMenu : public juce::ComboBox { void showPopup() override { setSelectedId (0, juce::dontSendNotification); juce::ComboBox::showPopup(); } };
+    juce::ComboBox zoomMenu;
+    PresetMenu presetMenu;
     KkReel* reels[2] {};
     std::unique_ptr<juce::FileChooser> chooser;
     int ticks = 0, lastMessage = 0, messageAge = 100000, recTicks = 0;

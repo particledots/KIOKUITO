@@ -19,9 +19,6 @@ namespace
     constexpr float kReelX = 112.0f, kReelY = kTopY + 118.0f, kRightX = 222.0f;
     constexpr float kFlowY[3] = { 94.0f, 198.0f, 464.0f };   // the lines: input, feed, output
 
-    // Controls up to this milestone work; later ones are dimmed.
-    constexpr int kBuilt = 2;
-
     // The modes' rows: label, control
     struct Mode { const char* label; DeckControl id; };
     constexpr Mode kLeft[5]  = { { "MONITOR", dMonitor }, { "RECORD", dRecMode }, { "PLAY", dPlayMode }, { "HEADS", dHeads }, { "QUANTISE", dQuant } };
@@ -32,7 +29,6 @@ namespace
     juce::Font smallFont()  { return font (10.5f, false, 1.2f); }
     juce::Font buttonFont() { return font (10.0f, false, 1.0f); }
     juce::Font timeFont()   { return font (19.0f, false, 0.5f); }
-    juce::Font tagFont()    { return font (9.0f, false, 0.5f); }
 
     void frame (juce::Graphics& g, float x, float y, float w, float h, const juce::String& title, bool centred = false)
     {
@@ -52,11 +48,10 @@ namespace
         g.drawEllipse (x - 2.6f, y - 2.6f, 5.2f, 5.2f, 0.9f);
     }
     // The label under a knob.
-    void knobLabel (juce::Graphics& g, const char* s, float cx, float cy, float ring, bool later = false)
+    void knobLabel (juce::Graphics& g, const char* s, float cx, float cy, float ring)
     {
-        textIn (g, s, rowFont(), cx, cy + ring + 19.0f, text().withMultipliedAlpha (later ? dimAlpha : 1.0f), J::centred);
+        textIn (g, s, rowFont(), cx, cy + ring + 19.0f, text(), J::centred);
     }
-    void milestone (juce::Graphics& g, const char* s, float x, float y, J j = J::centredLeft) { textIn (g, s, tagFont(), x, y, goldText(), j); }
 
     juce::Point<float> onCircle (float cx, float cy, float r, float turns)
     {
@@ -447,14 +442,12 @@ KiokuitoPanel::KiokuitoPanel (KiokuitoAudioProcessor& p) : proc (p)
     backdrop.setBufferedToImage (true);
     addAndMakeVisible (backdrop);
 
-    // Header: Preset (milestone 3) and Zoom
+    // Header: Preset and Zoom
     presetMenu.setName ("Preset");
-    presetMenu.addItem ("PRESET", 1);
-    presetMenu.setSelectedId (1, juce::dontSendNotification);
+    presetMenu.setTextWhenNothingSelected ("PRESET");
+    for (int i = 0; i < kiokuito::presets::kCount; ++i) presetMenu.addItem (juce::String (kiokuito::presets::name (i)).toUpperCase(), i + 1);
     presetMenu.setBounds (812, 14, 100, 22);
-    presetMenu.setEnabled (false);
-    setDim (presetMenu, true);
-    presetMenu.setColour (juce::ComboBox::textColourId, text().withAlpha (2.0f * dimAlpha));
+    presetMenu.onChange = [this] { if (const int i = presetMenu.getSelectedId() - 1; i >= 0) proc.applyPreset (i); };
     addAndMakeVisible (presetMenu);
     for (int i = 0; i < KiokuitoAudioProcessor::kNumZooms; ++i)
         zoomMenu.addItem ("ZOOM " + juce::String (juce::roundToInt (KiokuitoAudioProcessor::kZooms[i] * 100.0f)) + "%", i + 1);
@@ -486,9 +479,15 @@ KiokuitoPanel::KiokuitoPanel (KiokuitoAudioProcessor& p) : proc (p)
     segs (onPlay, { "RESTART LOOPS", "KEEP GOING" }, { 460, 527, 122, 36 }, Kind::List, 18.0f);
     push ("folder", "FOLDER", { 462, 604, 116, 20 }, [this] { chooseFolder(); });
     push ("oldLoops", "OLD LOOPS", { 462, 664, 116, 20 }, [this] { if (onOldLoops) onOldLoops(); });
-    menu (tapeType, { 724, 739, 92, 20 }, {}, true);
+    menu (tapeType, { 724, 739, 92, 20 });
     // Root note is a number to Logic; here it is shown like the menus beside it
-    keep (rootNote, std::make_unique<KkPush> ("C3"), { 934, 739, 76, 20 }, true);
+    push (rootNote, "C3", { 934, 739, 76, 20 }, [this]
+    {
+        auto notes = rootMenu();
+        notes.setLookAndFeel (&lnf);
+        notes.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (findControl (rootNote)),
+                             [safe = juce::Component::SafePointer<KiokuitoPanel> (this)] (int n) { if (safe != nullptr && n > 0) safe->chooseRoot (n); });
+    });
 
     lives.push_back ({ "maxLoopHint", { 456, 380, 128, 28 }, [this] { return juce::String (proc.bothDecksEmpty() ? "free" : "locked"); },
                        [] (juce::Graphics& g, const juce::String& s)
@@ -545,13 +544,13 @@ void KiokuitoPanel::buildDeck (int d)
     knob (id (dLength), x + 312, 343, 28);
     knob (id (dFade), x + 382, 343, 28);
     const DeckControl sound[5] = { dInLevel, dDub, dOutLevel, dSlew, dTape };
-    for (int i = 0; i < 5; ++i) knob (id (sound[i]), x + 56.0f + 78.0f * (float) i, 473, 28, milestoneOf (sound[i]) > kBuilt);
+    for (int i = 0; i < 5; ++i) knob (id (sound[i]), x + 56.0f + 78.0f * (float) i, 473, 28);
 
     for (int i = 0; i < 5; ++i)
     {
         const bool heads = kLeft[i].id == dHeads, notes = kRight[i].id == dNotes;
-        menu (id (kLeft[i].id), { x + 92, modeY (i), heads ? 74.0f : 108.0f, 20 }, heads ? juce::StringArray { "ONE", "FOUR", "4 FREE" } : juce::StringArray(), milestoneOf (kLeft[i].id) > kBuilt);
-        menu (id (kRight[i].id), { x + 306, modeY (i), 104, 20 }, notes ? juce::StringArray { "OFF", "PITCH", "PITCH+TRIG", "HELD" } : juce::StringArray(), milestoneOf (kRight[i].id) > kBuilt);
+        menu (id (kLeft[i].id), { x + 92, modeY (i), heads ? 74.0f : 108.0f, 20 }, heads ? juce::StringArray { "ONE", "FOUR", "4 FREE" } : juce::StringArray());
+        menu (id (kRight[i].id), { x + 306, modeY (i), 104, 20 }, notes ? juce::StringArray { "OFF", "PITCH", "PITCH+TRIG", "HELD" } : juce::StringArray());
     }
     push (id (dHeadOff), juce::String::fromUTF8 ("\xe2\x80\x93"), { x + 170, modeY (3), 30, 20 }, [this, name = id (dHeadOff)]
     {
@@ -630,6 +629,7 @@ void KiokuitoPanel::buildDeck (int d)
     value (id (dInLevel), x + 56, 534, 72, [own] { return inLevelText (own (dInLevel)); });
     value (id (dDub), x + 134, 534, 72, [own] { return percentText (own (dDub)); });
     value (id (dOutLevel), x + 212, 534, 72, [own] { return outLevelText (own (dOutLevel)); });
+    value (id (dTape), x + 368, 534, 72, [own] { return percentText (own (dTape)); });
     value (id (dSlew), x + 290, 534, 72, [own] { return slewText (own (dSlew)); });
 }
 
@@ -642,28 +642,50 @@ juce::RangedAudioParameter& KiokuitoPanel::param (const juce::String& id) const
     return *p;
 }
 
+// Every note from C0 to C6, an octave in each column
+juce::PopupMenu KiokuitoPanel::rootMenu() const
+{
+    juce::PopupMenu m;
+    const int now = juce::roundToInt (raw (rootNote));
+    for (int n = 24; n <= 96; ++n)
+    {
+        if (n % 12 == 0 && n > 24) m.addColumnBreak();
+        m.addItem (n, juce::MidiMessage::getMidiNoteName (n, true, true, 3), true, n == now);
+    }
+    return m;
+}
+
+void KiokuitoPanel::chooseRoot (int note)
+{
+    auto& p = param (rootNote);
+    p.beginChangeGesture();
+    p.setValueNotifyingHost (p.convertTo0to1 ((float) note));
+    p.endChangeGesture();
+}
+
+// The menu shows the preset chosen last. While it is open nothing is chosen in it, so the same one can be chosen again.
+void KiokuitoPanel::updateMenus()
+{
+    const int shown = proc.shownPreset() + 1;
+    if (! presetMenu.isPopupActive() && presetMenu.getSelectedId() != shown) presetMenu.setSelectedId (shown, juce::dontSendNotification);
+    if (auto* b = dynamic_cast<KkPush*> (findControl (rootNote))) b->setWords (juce::MidiMessage::getMidiNoteName (juce::roundToInt (raw (rootNote)), true, true, 3));
+}
+
 float KiokuitoPanel::raw (const juce::String& id) const { return proc.getValueTreeState().getRawParameterValue (id)->load(); }
 
-void KiokuitoPanel::keep (const juce::String& name, std::unique_ptr<juce::Component> c, juce::Rectangle<float> r, bool later)
+void KiokuitoPanel::keep (const juce::String& name, std::unique_ptr<juce::Component> c, juce::Rectangle<float> r)
 {
     c->setName (name);
     c->setBounds (r.toNearestInt());
-    if (later)
-    {
-        c->setEnabled (false);
-        setDim (*c, true);
-        if (auto* m = dynamic_cast<juce::ComboBox*> (c.get()))         // (JUCE halves a switched-off menu's text by itself)
-            m->setColour (juce::ComboBox::textColourId, text().withAlpha (2.0f * dimAlpha));
-    }
     addAndMakeVisible (*c);
     byId.push_back ({ name, c.get() });
     owned.push_back (std::move (c));
 }
 
-void KiokuitoPanel::knob (const juce::String& id, float cx, float cy, float ring, bool later)
+void KiokuitoPanel::knob (const juce::String& id, float cx, float cy, float ring)
 {
     const float r = ring + 2.0f;
-    keep (id, std::make_unique<KkKnob> (proc.getValueTreeState(), id.toRawUTF8()), { cx - r, cy - r, 2.0f * r, 2.0f * r }, later);
+    keep (id, std::make_unique<KkKnob> (proc.getValueTreeState(), id.toRawUTF8()), { cx - r, cy - r, 2.0f * r, 2.0f * r });
 }
 
 void KiokuitoPanel::segs (const juce::String& id, juce::StringArray labels, juce::Rectangle<float> r, Kind kind, float rowH)
@@ -671,9 +693,9 @@ void KiokuitoPanel::segs (const juce::String& id, juce::StringArray labels, juce
     keep (id, std::make_unique<KkSegments> (param (id), std::move (labels), kind, rowH), r);
 }
 
-void KiokuitoPanel::menu (const juce::String& id, juce::Rectangle<float> r, const juce::StringArray& shorter, bool later)
+void KiokuitoPanel::menu (const juce::String& id, juce::Rectangle<float> r, const juce::StringArray& shorter)
 {
-    keep (id, std::make_unique<KkMenu> (proc.getValueTreeState(), id.toRawUTF8(), id, shorter), r, later);
+    keep (id, std::make_unique<KkMenu> (proc.getValueTreeState(), id.toRawUTF8(), id, shorter), r);
 }
 
 void KiokuitoPanel::button (const juce::String& id, float cx, float cy, bool latching)
@@ -681,12 +703,12 @@ void KiokuitoPanel::button (const juce::String& id, float cx, float cy, bool lat
     keep (id, std::make_unique<KkButton> (param (id), latching), { cx - 16.0f, cy - 16.0f, 32, 32 });
 }
 
-KkPush& KiokuitoPanel::push (const juce::String& name, const juce::String& label, juce::Rectangle<float> r, std::function<void()> f, bool later)
+KkPush& KiokuitoPanel::push (const juce::String& name, const juce::String& label, juce::Rectangle<float> r, std::function<void()> f)
 {
     auto b = std::make_unique<KkPush> (label);
     auto& ref = *b;
     b->onClick = std::move (f);
-    keep (name, std::move (b), r, later);
+    keep (name, std::move (b), r);
     return ref;
 }
 
@@ -766,8 +788,9 @@ juce::String KiokuitoPanel::detailWords (int d) const
     if (state == View::Replacing)      return "recording: replace";
     const auto s = proc.getLibrary().status (d);
     if (s.what == LoopStatus::Loading || s.what == LoopStatus::Missing || s.what == LoopStatus::Saving) return juce::String::fromUTF8 (s.name.c_str());
+    if (state == View::Paused && proc.readParams().deck[proc.readParams().link ? 0 : d].notes == kiokuito::NotesHeld) return "plays while a key is held";
     if (state == View::Paused)         return proc.readParams().deck[proc.readParams().link ? 0 : d].playMode == kiokuito::OneShot ? "one-shot: RETRIG plays it" : "paused: Play or RETRIG starts it";
-    if (state == View::Resting)        return "one-shot: RETRIG plays it";
+    if (state == View::Resting)        return proc.readParams().deck[proc.readParams().link ? 0 : d].notes == kiokuito::NotesHeld ? "plays while a key is held" : "one-shot: RETRIG plays it";
     if (s.what == LoopStatus::Saved)   return s.withProject ? juce::String ("kept with this project") : juce::String::fromUTF8 (s.name.c_str()).upToLastOccurrenceOf (".", false, false);
     if (s.what == LoopStatus::NotSaved) return "kept when you save the project";
     return "press REC to record a loop";
@@ -789,6 +812,11 @@ juce::String KiokuitoPanel::messageWords() const
         if (kiokuito::speedFromKnob (k.speed, k.snap) == 0.0f) return deck + ": Speed is stopped, so the tape stands still and nothing is recorded.";
     }
     if (messageAge < 30 * 12) return juce::String::fromUTF8 (proc.getLibrary().message().c_str());
+    // Waiting for notes that can not come: Logic sends none to an Audio FX slot
+    if (! proc.noteSeen())
+        for (int d = 0; d < 2; ++d)
+            if (P.deck[P.link ? 0 : d].notes != kiokuito::NotesOff && proc.getEngine().view (d).state.load() != View::Empty)
+                return "No notes yet. Logic sends them only to a Software Instrument track's instrument slot.";
     return {};
 }
 
@@ -797,9 +825,8 @@ void KiokuitoPanel::updateDimming()
     const bool linked = raw (KkParams::link) > 0.5f, open = proc.bothDecksEmpty();
     for (int d = 0; d < 2; ++d)
         for (int c = 0; c < kDeckControls; ++c)
-            if (milestoneOf ((DeckControl) c) <= kBuilt)
-                if (auto* k = findControl (deckId (d, (DeckControl) c)))
-                    setDim (*k, (d == 1 && linked) || (c == dHeadOff && juce::roundToInt (raw (deckId (d, dHeads))) == kiokuito::OneHead));
+            if (auto* k = findControl (deckId (d, (DeckControl) c)))
+                setDim (*k, (d == 1 && linked) || (c == dHeadOff && juce::roundToInt (raw (deckId (d, dHeads))) == kiokuito::OneHead));
     if (auto* m = findControl (maxLoop)) { m->setEnabled (open); setDim (*m, ! open); }
 }
 
@@ -836,6 +863,7 @@ void KiokuitoPanel::timerCallback()
     recTicks = P.deck[0].rec || P.deck[1].rec ? recTicks + 1 : 0;
     updateDimming();
     updateLamps();
+    updateMenus();
     if (onTick) onTick();
     for (auto* r : reels) r->tick();
 
@@ -884,9 +912,7 @@ void KiokuitoPanel::paintArt (juce::Graphics& g)
     g.fillEllipse (268.2f, 23.2f, 3.6f, 3.6f);
     g.fillEllipse (768.2f, 23.2f, 3.6f, 3.6f);
     textAt (g, "PARTICLEDOTS", 22.0f, 29.0f, muted(), 11.0f, J::centredLeft, false, 2.5f);
-    milestone (g, "M3", 807, 28, J::centredRight);
 
-    const auto dim = text().withMultipliedAlpha (0.45f);
     for (int d = 0; d < 2; ++d)
     {
         const float x = kDeckX[d], rx = x + kRightX;
@@ -909,17 +935,14 @@ void KiokuitoPanel::paintArt (juce::Graphics& g)
 
         frame (g, x, kSoundY, kDeckW, kRowH, "SOUND");
         const char* sound[5] = { "INPUT", "DUB LEVEL", "OUTPUT", "SLEW", "TAPE" };
-        for (int i = 0; i < 5; ++i) knobLabel (g, sound[i], x + 56.0f + 78.0f * (float) i, 473, 28, i > 3);
-        textIn (g, "0%", valueFont(), x + 368, 534, muted().withMultipliedAlpha (dimAlpha), J::centred);
-        milestone (g, "M3", x + 397, 452);
+        for (int i = 0; i < 5; ++i) knobLabel (g, sound[i], x + 56.0f + 78.0f * (float) i, 473, 28);
 
         frame (g, x, kModesY, kDeckW, kModesH, "MODES");
         for (int i = 0; i < 5; ++i)
         {
             textIn (g, kLeft[i].label, smallFont(), x + 16, modeY (i) + 14.0f, text(), J::centredLeft);
-            textIn (g, kRight[i].label, smallFont(), x + 212, modeY (i) + 14.0f, milestoneOf (kRight[i].id) > kBuilt ? dim : text(), J::centredLeft);
+            textIn (g, kRight[i].label, smallFont(), x + 212, modeY (i) + 14.0f, text(), J::centredLeft);
         }
-        milestone (g, "M3", x + 288, modeY (4) + 14.0f);
     }
 
     // The middle
@@ -951,10 +974,8 @@ void KiokuitoPanel::paintArt (juce::Graphics& g)
         }
 
     frame (g, 16, 724, 1008, 50, "MESSAGES");
-    textIn (g, "TAPE TYPE", smallFont(), 628, 753.5f, dim, J::centredLeft);
-    milestone (g, "M3", 706, 753);
-    textIn (g, "ROOT NOTE", smallFont(), 838, 753.5f, dim, J::centredLeft);
-    milestone (g, "M3", 917, 753);
+    textIn (g, "TAPE TYPE", smallFont(), 628, 753.5f, text(), J::centredLeft);
+    textIn (g, "ROOT NOTE", smallFont(), 838, 753.5f, text(), J::centredLeft);
 }
 
 // ================================================================================================ editor

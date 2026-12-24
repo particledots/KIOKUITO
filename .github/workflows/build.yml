@@ -37,38 +37,44 @@ jobs:
           echo "::notice::ENGINE-TEST: $(grep -h 'engine tests:' engine-test.log | head -n 1)"
           echo "::notice::FILE-TEST: $(grep -h 'file tests:' engine-test.log | head -n 1)"
           grep -hE "^([0-9]+: )?(memory|cpu)" engine-test.log | while IFS= read -r line; do echo "::notice::ENGINE-LIMITS: $line"; done
-          grep -hE "^([0-9]+: )?(join|sweeps|pile-up|speed|one-shot|random|files)" engine-test.log | while IFS= read -r line; do echo "::notice::ENGINE-TEST: $line"; done
+          grep -hE "^([0-9]+: )?(join|sweeps|tape|pile-up|speed|one-shot|random|files)" engine-test.log | while IFS= read -r line; do echo "::notice::ENGINE-TEST: $line"; done
 
-  # Today's engine beside the engine of 0.1.0 itself: with every newer control at its default they must sound the same.
+  # Today's engine beside the engines of 0.1.0 and 0.2.0 themselves: with every newer control at its default they must sound
+  # the same.
   same-as-before:
-    name: Projects of 0.1.0 sound the same
+    name: Projects of 0.1.0 and 0.2.0 sound the same
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Compare with the engine of 0.1.0
+      - name: Compare with the engines of 0.1.0 and 0.2.0
         run: |
           set +e
           FLAGS="-std=c++17 -O3 -pthread"; DECK="-fno-math-errno -fassociative-math -fno-signed-zeros -fno-trapping-math"
           FILES="TapeMemory Engine LoopFile LoopLibrary"
-          ( set -e
-            git fetch --depth 1 origin 9a59281333fe6472c414005cecb14a2e28e77bc3        # 0.1.0, the build tested on both Macs
+          compare () (   # $1 = milestone, $2 = the commit whose build was tested on both Macs
+            set -e
+            git fetch --depth 1 origin $2
+            rm -rf old objects ./compare
             mkdir -p old/src objects && git archive FETCH_HEAD engine | tar x -C old/src
             for f in $FILES Deck; do
               EXTRA=""; if [ $f = Deck ]; then EXTRA="$DECK"; fi
               g++ $FLAGS $EXTRA -Dkiokuito=kiokuito_old -Iold/src/engine/include -c old/src/engine/src/$f.cpp -o objects/old-$f.o
               g++ $FLAGS $EXTRA -Iengine/include -c engine/src/$f.cpp -o objects/new-$f.o
             done
-            g++ $FLAGS -DKIOKUITO_OLD -Dkiokuito=kiokuito_old -Iold/src/engine/include -c engine/tests/compare_test.cpp -o objects/old-rounds.o
-            g++ $FLAGS -Iengine/include engine/tests/compare_test.cpp objects/*.o -o compare
-            ./compare 20 ) > compare.log 2>&1
+            g++ $FLAGS -DKIOKUITO_SINCE=$1 -DKIOKUITO_OLD -Dkiokuito=kiokuito_old -Iold/src/engine/include -c engine/tests/compare_test.cpp -o objects/old-rounds.o
+            g++ $FLAGS -DKIOKUITO_SINCE=$1 -Iengine/include engine/tests/compare_test.cpp objects/*.o -o compare
+            ./compare 20
+          )
+          compare 1 9a59281333fe6472c414005cecb14a2e28e77bc3 > compare.log 2>&1
           code=$?
+          if [ $code -eq 0 ]; then compare 2 ec2f24a469a0abc1b8d8d2013d1e78c1bcabcdf6 >> compare.log 2>&1; code=$?; fi
           tail -n 20 compare.log
           if [ $code -ne 0 ]; then
             echo "::error::COMPARE: failed (exit code $code)"
             grep -E "error|FAIL|fatal" compare.log | head -15 | while IFS= read -r line; do echo "::error::COMPARE: $line"; done
             exit 1
           fi
-          echo "::notice::COMPARE: $(grep -h 'compare tests:' compare.log | head -n 1)"
+          grep -h 'compare tests:' compare.log | while IFS= read -r line; do echo "::notice::COMPARE: $line"; done
 
   # The same tests again under checkers that catch memory errors and two threads touching the same thing.
   engine-checkers:

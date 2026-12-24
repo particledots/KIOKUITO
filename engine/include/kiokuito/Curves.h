@@ -51,6 +51,17 @@ namespace kiokuito
         return -1;
     }
 
+    // ---- notes ----
+    // What a note makes of a speed: the root note leaves it alone, others move it by their semitones. What would be faster
+    // than the tape can run (4x) is played in a lower octave, so it stays in tune. note < 0: no note.
+    inline float speedWithNote (float speed, int note, int root)
+    {
+        if (note < 0) return speed;
+        double r = (double) speed * std::exp2 ((note - root) / 12.0);
+        while (std::fabs (r) > 4.0001) r *= 0.5;
+        return (float) r;
+    }
+
     // ---- slew ----
     // How long a change of speed takes: at once at the bottom, then 10 ms to 5 s.
     inline double slewSeconds (float knob)

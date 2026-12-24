@@ -17,6 +17,7 @@ public:
                            juce::Slider::SliderStyle, juce::Slider&) override;
     int getSliderThumbRadius (juce::Slider&) override { return 10; }
     void positionComboBoxText (juce::ComboBox&, juce::Label&) override;
+    void drawComboBoxTextWhenNothingSelected (juce::Graphics&, juce::ComboBox&, juce::Label&) override;
     juce::Font getComboBoxFont (juce::ComboBox&) override { return KkStyle::menuFont(); }
     juce::Font getPopupMenuFont() override { return KkStyle::font (13.0f); }
     juce::Font getSliderPopupFont (juce::Slider&) override { return KkStyle::font (13.0f); }

@@ -9,6 +9,7 @@ namespace kiokuito
 
 namespace
 {
+    constexpr double kLetGoSeconds = 0.025;          // a key let go: its playhead fades out
     constexpr double kJumpSeconds = 0.003, kRecSeconds = 0.005, kGateSeconds = 0.005, kTailSeconds = 0.25;
     constexpr int64_t kShortestLoop = 64;            // frames: anything shorter is not a loop
     constexpr int kEditLoad = 8;
@@ -37,11 +38,21 @@ void Deck::prepare (double hostRate)
     glideKeep = glideFor (0.005, host);
 }
 
-void Deck::setParams (const DeckParams& p, int minutes)
+void Deck::setParams (const DeckParams& p, int minutes, int rootNote)
 {
+    if (p.notes == NotesHeld && prm.notes != NotesHeld) own.note = -1;            // from now on only keys play it
     prm = p;
     maxMinutes = minutes;
-    rateTarget = speedFromKnob (p.speed, p.snap);
+    root = rootNote;
+    knobSpeed = speedFromKnob (p.speed, p.snap);
+    if (p.notes == NotesOff) lastNote = -1;
+    retune();
+}
+
+// The speed that is wanted now. A first recording takes no notice of notes: the root note then always plays it as it was.
+void Deck::retune()
+{
+    rateTarget = state == First ? knobSpeed : speedWithNote (knobSpeed, byKeys() ? own.note : lastNote, root);
 }
 
 // ------------------------------------------------------------------------------------------------ where the loop is
@@ -229,7 +240,9 @@ double Deck::follow (const Player& pl, const Region& rg) const
 
 Deck::Extra* Deck::freeExtra()
 {
-    for (auto& x : extra) if (! x.live) { x.live = true; ++extras; return &x; }
+    // (without notes as many as in 0.2.0, so that everything stays exactly as it was)
+    for (int i = 0; i < (prm.notes == NotesOff ? 8 : kExtras); ++i)
+        if (! extra[i].live) { extra[i].live = true; ++extras; return &extra[i]; }
     return nullptr;
 }
 
@@ -243,14 +256,18 @@ Deck::Extra* Deck::stash (bool asItIs)
         Extra* oldest = nullptr;
         for (auto& x : extra)
             if (x.live && ! x.leaving && ! x.ending) { ++many; if (oldest == nullptr || x.born < oldest->born) oldest = &x; }
-        if (many >= kMostHeads - 1) oldest->leaving = true;
+        if (many >= kMostHeads - 1) letGo (*oldest);
     }
     auto* x = freeExtra();
+    if (x == nullptr && asItIs && prm.notes != NotesOff)                   // (a storm of notes: the one that has faded out furthest makes room)
+        for (auto& e : extra)
+            if (e.leaving && (x == nullptr || e.vol < x->vol)) x = &e;
     if (x == nullptr) return nullptr;
     static_cast<Player&> (*x) = own;
+    x->fall = 0.0f;
     if (! asItIs) { x->old = x->head; x->cross = 1.0f; x->vol = 0.0f; }
     x->leaving = false;
-    x->inStep = ! freeSpeeds();
+    x->inStep = ! jumpsInSpeed();
     x->rate = rate;
     x->held = freeSpeeds() ? held : rate;
     x->duck = 1.0f;
@@ -258,12 +275,18 @@ Deck::Extra* Deck::stash (bool asItIs)
     return x;
 }
 
+void Deck::letGo (Extra& x)
+{
+    if (! x.leaving) x.fall = 0.0f;
+    x.leaving = true;
+}
+
 // The older playheads go: at once (nothing is heard), or fading out.
 void Deck::endHeads (bool atOnce)
 {
     for (auto& x : extra)
         if (atOnce) x.live = x.leaving = false;
-        else if (x.live) x.leaving = true;
+        else if (x.live) letGo (x);
     if (atOnce) extras = 0;
 }
 
@@ -273,7 +296,7 @@ void Deck::removeOldest()
     int many = 0;
     for (auto& x : extra)
         if (x.live && ! x.leaving && ! x.ending) { ++many; if (oldest == nullptr || x.born < oldest->born) oldest = &x; }
-    if (oldest != nullptr && many + (resting ? 0 : 1) > 1) oldest->leaving = true;
+    if (oldest != nullptr && many + (resting ? 0 : 1) > 1) letGo (*oldest);
 }
 
 // The deck's own playhead starts from Start (backwards: from the end of the part), out of silence.
@@ -281,7 +304,7 @@ void Deck::startPass (double late_)
 {
     if (own.ending && ! resting) stash (true);
     resting = false;
-    if (freeSpeeds()) { held = rateTarget; if (! dragged) rate = held; }
+    if (freeSpeeds() || byKeys() || (prm.notes == NotesRetrig && prm.slew <= 0.0f)) { held = rateTarget; if (! dragged) leapTo (held); }
     const double gone = late_ * std::fabs (rate * ratio);
     placeHead (head, gone, rate);
     if (rate < 0.0 && head.region.length > 0) { head.p = std::max (0.0, (double) head.region.length - 1.0 - gone); head.join = true; }
@@ -304,7 +327,7 @@ void Deck::park()
 
 void Deck::trigger (double samplesAgo)
 {
-    if (state == First || tape.empty()) return;
+    if (state == First || tape.empty() || byKeys()) return;
     if (paused && playGate <= 0.0f) { adoptTape (true); gate = 0.0f; paused = false; return; }
     paused = false;
     if (jumpWaiting) return;
@@ -349,6 +372,102 @@ bool Deck::retrigger()
     return true;
 }
 
+// ------------------------------------------------------------------------------------------------ notes
+
+void Deck::noteOn (int note)
+{
+    if (note < 0 || note > 127) return;
+    down[note] = true;
+    if (prm.notes == NotesOff) return;
+    lastNote = note;
+    retune();
+    if (prm.notes == NotesPitch || state == First || tape.empty()) return;
+    if (paused)
+    {
+        if (playGate <= 0.0f) { adoptTape (true); gate = 0.0f; resting = true; }
+        paused = false;
+    }
+    if (state != Over) { startNote (note); return; }
+    // While recording the head must not be in two places: one note after the other, 3 ms apart
+    if (queuedNotes == kMostHeads) { for (int i = 1; i < kMostHeads; ++i) queued[i - 1] = queued[i]; --queuedNotes; }
+    queued[queuedNotes++] = note;
+}
+
+void Deck::noteOff (int note)
+{
+    if (note >= 0 && note < 128) down[note] = false;               // (tick() and playExtras() let its playheads go)
+}
+
+void Deck::allNotesOff() { for (auto& k : down) k = false; }
+
+// The deck's own playhead takes up a speed at once; the older ones that follow it glide there.
+void Deck::leapTo (double speed)
+{
+    if (speed != rate)
+        for (auto& x : extra)
+            if (x.live && x.inStep) { x.inStep = false; x.rate = rate; }
+    rate = speed;
+}
+
+// The playing part starts with this note, at once. What was playing goes on as an older playhead, or fades out.
+void Deck::startNote (int note)
+{
+    if (! resting)
+        if (auto* x = stash (true); x != nullptr && prm.heads == OneHead) letGo (*x);
+    trimHeads();
+    resting = true;                                  // (its sound is with the older ones now)
+    jumpWaiting = timed = alone = false;
+    own.note = note;
+    retune();
+    startPass();
+}
+
+// The same while recording: the head jumps, as for Retrigger.
+void Deck::jumpToNote (int note)
+{
+    if (prm.heads != OneHead && stash (false) == nullptr) return;
+    const double was = rate;
+    own.note = note;
+    retune();
+    held = speedWithNote (knobSpeed, note, root);
+    if (! dragged && (freeSpeeds() || byKeys() || prm.slew <= 0.0f)) leapTo (freeSpeeds() ? held : (double) rateTarget);
+    jump (own, 0.0, rate);
+    oldRate = was;
+    if (rate < 0.0) { head.p = (double) head.region.length - 1.0; head.join = true; }
+    passTold = false;
+}
+
+// No more than four playheads with the one that is about to start.
+void Deck::trimHeads()
+{
+    for (;;)
+    {
+        Extra* oldest = nullptr;
+        int many = 0;
+        for (auto& x : extra)
+            if (x.live && ! x.leaving && ! x.ending) { ++many; if (oldest == nullptr || x.born < oldest->born) oldest = &x; }
+        if (many < kMostHeads) return;
+        letGo (*oldest);
+    }
+}
+
+// Held notes: the newest playhead's key was let go.
+void Deck::letGoOwn()
+{
+    if (auto* x = stash (true)) { x->leaving = true; x->fall = (float) (1.0 / (kLetGoSeconds * host)); }
+    resting = true;
+    own.note = -1;
+    retune();
+    if (! dragged) rate = held = rateTarget;
+    park();
+}
+
+float Deck::moving() const
+{
+    if (tape.empty() || state == First || (resting && extras == 0)) return 0.0f;
+    return gate * playGate * std::min (1.0f, (float) std::fabs (rate));
+}
+
 // The older playheads, added to what the deck's own plays.
 void Deck::playExtras (float& l, float& r)
 {
@@ -359,11 +478,13 @@ void Deck::playExtras (float& l, float& r)
         if (x.inStep) x.rate = rate;
         else
         {
-            const double goal = dragged ? (double) dragRate : freeSpeeds() ? x.held : rate;
+            const bool tuned = byKeys() && ! freeSpeeds();                       // each key its own pitch, and all follow Speed
+            const double goal = dragged ? (double) dragRate : freeSpeeds() ? x.held : tuned ? speedWithNote (knobSpeed, x.note, root) : rate;
             x.rate += (dragged ? glideDrag : glideRate) * (goal - x.rate);
-            if (std::fabs (goal - x.rate) < 1.0e-6) { x.rate = goal; if (! freeSpeeds()) x.inStep = true; }
+            if (std::fabs (goal - x.rate) < 1.0e-6) { x.rate = goal; if (! freeSpeeds() && ! tuned) x.inStep = true; }
         }
         const double delta = x.rate * ratio, stride = std::fabs (delta);
+        if (byKeys() && ! x.leaving && (x.note < 0 || ! down[x.note])) { x.leaving = true; x.fall = (float) (1.0 / (kLetGoSeconds * host)); }
         if (x.cross >= 1.0f && ! x.ending && ! (rg == x.head.region)) jump (x, follow (x, rg), x.rate);
         float a, b;
         readHead (x.reader, x.head, stride, a, b, x.bare);
@@ -397,7 +518,7 @@ void Deck::playExtras (float& l, float& r)
             moveHead (x, x.old, delta, false);
             x.cross = std::min (1.0f, x.cross + stepJump);
         }
-        x.vol = x.leaving ? std::max (0.0f, x.vol - stepJump) : std::min (1.0f, x.vol + stepJump);
+        x.vol = x.leaving ? std::max (0.0f, x.vol - (x.fall > 0.0f ? x.fall : stepJump)) : std::min (1.0f, x.vol + stepJump);
         if ((x.leaving && x.vol <= 0.0f) || (x.ending && x.left <= 0.0f)) { x.live = false; --extras; }
     }
 }
@@ -621,6 +742,7 @@ void Deck::startRecording()
         tape.rate = host;
         ratio = 1.0;
         state = First;
+        if (prm.notes != NotesOff) { retune(); if (! dragged) rate = rateTarget; }
         firstPos = 0.0;
         firstMoves = 0;
         paused = false;
@@ -658,6 +780,8 @@ void Deck::stopRecording (bool withTail)
         tape.tail = 0;
         tape.stamp = stamps.fetch_add (1);
         tailLeft = withTail ? (int) (kTailSeconds * host) + 2 : 0;
+        tailStep = std::fabs (rate);
+        if (prm.notes != NotesOff) { own.note = -1; retune(); if (! dragged) rate = rateTarget; }        // (it is silent here)
         if (! withTail) { flush (-1.0); sealTail(); }
         adoptTape (true);
         gate = 0.0f;                                 // the loop comes in with a short fade
@@ -711,6 +835,7 @@ void Deck::finishTail()
 void Deck::adoptTape (bool fromStart)
 {
     ratio = tape.empty() ? 1.0 : tape.rate / host;
+    if (fromStart || tape.empty()) { own.note = -1; queuedNotes = 0; retune(); }
     if (fromStart && freeSpeeds()) { held = rateTarget; if (! dragged) rate = held; }
     placeHead (head, fromStart ? 0.0 : head.p, rate);
     if (fromStart && rate < 0.0 && head.region.length > 0) { head.p = (double) head.region.length - 1.0; head.join = true; }
@@ -719,7 +844,7 @@ void Deck::adoptTape (bool fromStart)
     jumpWaiting = timed = alone = false;
     lastSlice[0] = lastSlice[1] = -1;
     // (it is silent here)
-    if (fromStart || tape.empty()) resting = false;
+    if (fromStart || tape.empty()) resting = byKeys() && ! tape.empty();
     else if (own.ending) resting = true;
     own.vol = own.left = 1.0f;
     own.ending = own.bare = false;
@@ -757,15 +882,17 @@ void Deck::applyEdit (int what)
 void Deck::restart()
 {
     paused = false;
+    lastNote = -1;                                   // Logic starts: at Speed's own speed until the first note
     if (state == First) return;
+    if (prm.notes != NotesOff) { if (! byKeys()) own.note = -1; retune(); }
     rate = held = rateTarget;
     timed = false;
     if (state == Over) { jumpWaiting = alone = true; return; }
     if (tape.empty()) { playGate = 1.0f; return; }
     const bool silent = playGate <= 0.0f;
     if (silent) { adoptTape (true); playGate = 1.0f; gate = 0.0f; }
-    else if (! once()) jumpWaiting = alone = true;
-    if (once())                                      // one-shot: Logic's Play alone starts nothing
+    else if (! once() && ! byKeys()) jumpWaiting = alone = true;
+    if (once() || byKeys())                          // one-shot, or keys: Logic's Play alone starts nothing
     {
         if (! silent)
         {
@@ -775,6 +902,8 @@ void Deck::restart()
         jumpWaiting = false;
         resting = true;
         own.ending = false;
+        own.note = -1;
+        retune();
     }
 }
 
@@ -791,7 +920,7 @@ bool Deck::alignTo (const Deck& other)
 {
     if (tape.empty() || other.tape.empty() || state == First || other.state == First || jumpWaiting) return true;
     if (cross < 1.0f || other.cross < 1.0f) return false;                // one jump at a time: try again next sample
-    if (extras > 0 || other.extras > 0 || resting || other.resting || own.ending || other.own.ending || freeSpeeds()) { followHeads (other); return true; }
+    if (extras > 0 || other.extras > 0 || resting || other.resting || own.ending || other.own.ending || freeSpeeds() || prm.notes != NotesOff) { followHeads (other); return true; }
     rate = other.rate;
     const auto rg = wantedRegion();
     const bool equal = rg.length == other.head.region.length;
@@ -808,6 +937,11 @@ void Deck::followHeads (const Deck& other)
     endHeads (false);
     own.ending = false;
     resting = true;
+    lastNote = other.lastNote;
+    own.note = other.own.note;
+    queuedNotes = 0;
+    if (prm.notes != NotesOff) { lastNotes = prm.notes; lastHeads = prm.heads; }
+    retune();
     const auto rg = wantedRegion();
     auto place = [&] (Head& h, const Head& from, double speed)
     {
@@ -825,6 +959,8 @@ void Deck::followHeads (const Deck& other)
                 mine->vol = 0.0f;
                 mine->rate = x.rate;
                 mine->held = x.held;
+                mine->note = x.note;
+                mine->fall = 0.0f;
                 mine->inStep = x.inStep;
                 mine->leaving = false;
                 mine->duck = 1.0f;
@@ -850,7 +986,7 @@ void Deck::tick (float inL, float inR, float& outL, float& outR)
         else if (pressed & BtnRetrig)
         {
             pressed &= ~BtnRetrig;
-            if (state != First && ! tape.empty())
+            if (state != First && ! tape.empty() && ! byKeys())
             {
                 if (paused && playGate <= 0.0f) { adoptTape (true); gate = 0.0f; }
                 else { jumpWaiting = true; timed = false; }
@@ -887,7 +1023,7 @@ void Deck::tick (float inL, float inR, float& outL, float& outR)
     // Speed
     const bool ownSpeed = freeSpeeds() && ! tape.empty() && state != First;
     if (dragged) { rate += glideDrag * ((double) dragRate - rate); slewing = false; }
-    else if (prm.slew > 0.0f && ! ownSpeed)
+    else if (prm.slew > 0.0f && ! ownSpeed && ! byKeys())
     {
         if (! slewing || slewGoal != rateTarget || slewKnob != prm.slew)         // on its way there in a straight line
         {
@@ -909,14 +1045,14 @@ void Deck::tick (float inL, float inR, float& outL, float& outR)
         if (std::fabs (goal - rate) < 1.0e-6) rate = goal;
         slewing = false;
     }
-    if (freeSpeeds() && state == Over) filterRate += glideRate * (rate - filterRate);
+    if ((freeSpeeds() || prm.notes != NotesOff) && state == Over) filterRate += glideRate * (rate - filterRate);
     else filterRate = rate;
 
     const bool taping = state != Idle || tailLeft > 0;
     if (taping)
     {
         // Recording slower than original speed skips input samples: take out first what the skipped ones would fold back.
-        const float stride = (float) std::fabs (filterRate * ratio);
+        const float stride = (float) std::fabs ((state == Idle && prm.notes != NotesOff ? tailStep : filterRate) * ratio);
         float x[2] = { inL, inR };
         const float mix = std::min (1.0f, std::max (0.0f, (1.0f - stride) * 20.0f));
         if (mix > 0.0f)
@@ -957,7 +1093,7 @@ void Deck::tick (float inL, float inR, float& outL, float& outR)
                 if (state == Idle) tape.tail = std::max (tape.tail, (int) (k + 1 - tape.length));
             });
         }
-        const double step = std::fabs (rate);
+        const double step = state == Idle && prm.notes != NotesOff ? tailStep : std::fabs (rate);
         firstWas2 = firstWas1;
         firstWas1 = firstPos;
         ++firstMoves;
@@ -992,10 +1128,32 @@ void Deck::tick (float inL, float inR, float& outL, float& outR)
         lastHeads = prm.heads;
     }
 
+    if (prm.notes != lastNotes)
+    {
+        const bool keys = lastNotes == NotesHeld;
+        lastNotes = prm.notes;
+        queuedNotes = 0;
+        if (keys && ! byKeys() && state != Over)     // it plays by itself again
+        {
+            endHeads (false);
+            own.note = -1;
+            retune();
+            if (resting && ! once()) startPass();
+        }
+    }
+    if (byKeys() && state != Over && ! resting && ! own.ending && (own.note < 0 || ! down[own.note])) letGoOwn();
+
     // Retrigger, or a moved Start or Length: a crossfade to the new place, one at a time
     if (resting || (cross >= 1.0f && own.vol >= 1.0f))
     {
         if (jumpWaiting) { if (retrigger()) jumpWaiting = timed = alone = false; }
+        else if (queuedNotes > 0)
+        {
+            const int note = queued[0];
+            --queuedNotes;
+            for (int i = 0; i < queuedNotes; ++i) queued[i] = queued[i + 1];
+            jumpToNote (note);
+        }
         else if (! own.ending)
         {
             const auto rg = wantedRegion();
@@ -1005,7 +1163,7 @@ void Deck::tick (float inL, float inR, float& outL, float& outR)
     if (jumpWaiting) late += 1.0;
 
     const double delta = rate * ratio, stride = std::fabs (delta);
-    const double oldDelta = freeSpeeds() ? oldRate * ratio : delta;
+    const double oldDelta = jumpsInSpeed() ? oldRate * ratio : delta;
     const bool silentHead = resting;
 
     if (! silentHead)
@@ -1015,7 +1173,7 @@ void Deck::tick (float inL, float inR, float& outL, float& outR)
         if (cross < 1.0f)
         {
             float l, r;
-            readHead (freeSpeeds() ? second : mine, old, std::fabs (oldDelta), l, r);
+            readHead (jumpsInSpeed() ? second : mine, old, std::fabs (oldDelta), l, r);
             outL = l + cross * (outL - l);
             outR = r + cross * (outR - r);
         }

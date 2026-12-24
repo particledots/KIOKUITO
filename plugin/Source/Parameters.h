@@ -1,7 +1,7 @@
 // The controls Logic sees: 61, fixed for good from version 0.1.0 (ids, order, ranges, menus). New ones only at the end.
 //
-// Every deck has the same 26; deck A's ids end in A, deck B's in B. Controls that belong to milestone 3 exist and are
-// saved, but do nothing yet (the panel shows them dimmed, with their milestone).
+// Every deck has the same 26; deck A's ids end in A, deck B's in B. The list is fixed from 0.1.0 on;
+// new controls can only be added at the end.
 
 #pragma once
 
@@ -33,8 +33,6 @@ namespace KkParams
     inline constexpr const char* tapeType = "tapeType";
     inline constexpr const char* rootNote = "rootNote";
 
-    // Which milestone a control comes to life in (1, 2 or 3).
-    int milestoneOf (DeckControl);
 
     juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
 

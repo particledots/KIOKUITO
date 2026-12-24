@@ -1,8 +1,9 @@
-// Proves that a project made with 0.1.0 sounds the same: today's engine, with every newer control at its default, runs beside
-// the engine of 0.1.0 itself (fetched from this repo's history by the build workflow) through the same random use of every
-// 0.1.0 control, and what comes out is compared sample by sample.
+// Proves that a project made with an earlier version sounds the same: today's engine, with every newer control at its default,
+// runs beside the engine of that version itself (fetched from this repo's history by the build workflow) through the same
+// random use of every control that version had, and what comes out is compared sample by sample.
 //
 // Built from this file twice: once against the old engine (-DKIOKUITO_OLD -Dkiokuito=kiokuito_old), once against today's.
+// Both with -DKIOKUITO_SINCE=1 (0.1.0) or 2 (0.2.0: its modes, clocks, playheads and Logic's grid too).
 //   compare_test [seconds for each round]
 
 #include <kiokuito/Engine.h>
@@ -12,6 +13,10 @@
 #include <cstdio>
 #include <random>
 #include <vector>
+
+#ifndef KIOKUITO_SINCE
+ #define KIOKUITO_SINCE 1
+#endif
 
 // One round: the same seed gives the same sequence of settings, buttons and sound.
 #ifdef KIOKUITO_OLD
@@ -55,6 +60,18 @@ std::vector<float> ROUND (unsigned seed, double sr, double seconds)
             if (u() < 0.03f) k.inLevel = u();
             if (u() < 0.03f) k.dub = u();
             if (u() < 0.03f) k.outLevel = u();
+           #if KIOKUITO_SINCE >= 2
+            if (u() < 0.02f) k.slew = u() < 0.5f ? 0.0f : u();
+            if (u() < 0.02f) k.monitor = (int) (u() * 2.99f);
+            if (u() < 0.02f) k.recMode = (int) (u() * 1.99f);
+            if (u() < 0.02f) k.playMode = u() < 0.7f ? 0 : 1;
+            if (u() < 0.03f) k.heads = (int) (u() * 2.99f);
+            if (u() < 0.02f) k.quant = (int) (u() * 10.99f);
+            if (u() < 0.02f) k.recSync = u() < 0.5f ? 0 : (int) (u() * 6.99f);
+            if (u() < 0.02f) k.retrigEvery = u() < 0.5f ? 0 : (int) (u() * 6.99f);
+            if (u() < 0.02f) k.clocks = 1 + (int) (u() * 16.0f);
+            if (u() < 0.02f) k.clockTo = (int) (u() * 2.99f);
+           #endif
         }
         if (u() < 0.03f) p.auxIn = 2.0f * u() - 1.0f;
         if (u() < 0.03f) p.auxOut = 2.0f * u() - 1.0f;
@@ -68,12 +85,24 @@ std::vector<float> ROUND (unsigned seed, double sr, double seconds)
             if (u() < 0.03f) e.press (k, BtnRetrig);
             if (u() < 0.005f) e.press (k, BtnErase);
             if (u() < 0.02f) e.press (k, BtnUndo);
+           #if KIOKUITO_SINCE >= 2
+            if (u() < 0.02f) e.press (k, BtnHeadOff);
+           #endif
             if (u() < 0.02f) e.drag (k, u() < 0.4f, 6.0f * (u() - 0.5f));
             if (u() < 0.003f) if (auto s = e.snapshot (k)) kept = s;
             if (u() < 0.003f && kept != nullptr) { kept->stamp = e.newStamp(); e.load (k, kept); }
         }
+       #if KIOKUITO_SINCE >= 2
+        t.musical = true;
+        t.perMinute = 137.0;
+        t.barStart = std::floor (t.quarters / 4.0) * 4.0;
+        if (u() < 0.005f) t.quarters = 16.0 * u();                  // the song jumps
+       #endif
         e.setParams (p);
         e.process (a.data(), b.data(), c.data(), d.data(), n, t);
+       #if KIOKUITO_SINCE >= 2
+        if (t.playing) t.quarters += n * 137.0 / 60.0 / sr;
+       #endif
         for (int i = 0; i < n; ++i) { all.push_back (c[(size_t) i]); all.push_back (d[(size_t) i]); }
         for (int k = 0; k < 2; ++k) { all.push_back ((float) e.view (k).headSeconds.load()); all.push_back ((float) e.view (k).state.load()); }
         done += n;
@@ -106,8 +135,8 @@ int main (int argc, char** argv)
             worst = std::max (worst, off);
             ++rounds;
         }
-    std::printf ("compare tests: %d rounds against the engine of 0.1.0, %ld million values, %.2f%% the same to the last bit, largest difference %.2g; %d failed\n",
-                 rounds, samples / 1000000, 100.0 * (double) equal / (double) samples, worst, failed);
+    std::printf ("compare tests: %d rounds against the engine of 0.%d.0, %ld million values, %.2f%% the same to the last bit, largest difference %.2g; %d failed\n",
+                 rounds, KIOKUITO_SINCE, samples / 1000000, 100.0 * (double) equal / (double) samples, worst, failed);
     return failed == 0 ? 0 : 1;
 }
 #endif

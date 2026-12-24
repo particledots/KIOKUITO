@@ -19,6 +19,7 @@ KiokuitoAudioProcessor::KiokuitoAudioProcessor()
     auto p = [this] (const char* id) { return apvts.getRawParameterValue (id); };
     auxIn = p (KkParams::auxIn); auxOut = p (KkParams::auxOut); feedAB = p (KkParams::feedAB); feedBA = p (KkParams::feedBA);
     link = p (KkParams::link); maxLoop = p (KkParams::maxLoop); onPlay = p (KkParams::onPlay);
+    tapeType = p (KkParams::tapeType); rootNote = p (KkParams::rootNote);
 
     juce::File folder = defaultLoopFolder();
     if (auto xml = juce::XmlDocument::parse (settingsFile()))
@@ -84,12 +85,43 @@ kiokuito::Params KiokuitoAudioProcessor::readParams() const
         k.quant = i (v[dQuant]);       k.recSync = i (v[dRecSync]);   k.retrigEvery = i (v[dRetrigEvery]);
         k.clocks = clocksPerLoop[(size_t) juce::jlimit (0, 15, i (v[dClockDiv]))];
         k.clockTo = i (v[dClockTo]);
+        k.tape = f (v[dTape]);         k.notes = i (v[dNotes]);
     }
     P.auxIn = f (auxIn); P.auxOut = f (auxOut); P.feedAB = f (feedAB); P.feedBA = f (feedBA);
     P.link = f (link) > 0.5f;
     P.maxMinutes = i (maxLoop) == 0 ? 3 : 5;
     P.onPlay = i (onPlay);
+    P.tapeType = i (tapeType);
+    P.rootNote = i (rootNote);
     return P;
+}
+
+// A preset sets LOOP, SOUND (but not the player's Input and Output) and MODES of both decks, and Tape type. The loops, Rec
+// and everything in the middle of the panel stay as they are.
+void KiokuitoAudioProcessor::applyPreset (int index)
+{
+    if (index < 0 || index >= kiokuito::presets::kCount) return;
+    const auto preset = kiokuito::presets::get (index);
+    auto set = [this] (const juce::String& id, float value)
+    {
+        auto* p = apvts.getParameter (id);
+        const float v = p->convertTo0to1 (value);
+        if (std::fabs (p->getValue() - v) < 1.0e-7f) return;
+        p->beginChangeGesture();
+        p->setValueNotifyingHost (v);
+        p->endChangeGesture();
+    };
+    const auto& k = preset.deck;
+    const auto clocks = std::find (clocksPerLoop.begin(), clocksPerLoop.end(), k.clocks) - clocksPerLoop.begin();
+    const std::pair<DeckControl, float> settings[] = {
+        { dRecStyle, (float) k.recStyle }, { dSpeed, k.speed }, { dSnap, (float) k.snap }, { dStart, k.start }, { dLength, k.length }, { dFade, k.fadeMs },
+        { dDub, k.dub }, { dSlew, k.slew }, { dTape, k.tape }, { dMonitor, (float) k.monitor }, { dRecMode, (float) k.recMode }, { dPlayMode, (float) k.playMode },
+        { dHeads, (float) k.heads }, { dQuant, (float) k.quant }, { dRecSync, (float) k.recSync }, { dRetrigEvery, (float) k.retrigEvery },
+        { dClockDiv, (float) clocks }, { dClockTo, (float) k.clockTo }, { dNotes, (float) k.notes } };
+    for (int d = 0; d < 2; ++d)
+        for (const auto& [control, value] : settings) set (deckId (d, control), value);
+    set (KkParams::tapeType, (float) preset.tapeType);
+    presetShown = index;
 }
 
 bool KiokuitoAudioProcessor::bothDecksEmpty() const
@@ -137,9 +169,29 @@ bool KiokuitoAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts)
     return (in == mono || in == stereo) && (side.isDisabled() || side == mono || side == stereo);
 }
 
+// Notes from any channel. How hard a key is struck, pitch bend and pedals are not used.
+int KiokuitoAudioProcessor::collectNotes (const juce::MidiBuffer& midi)
+{
+    int n = 0;
+    for (const auto m : midi)
+    {
+        if (m.numBytes < 1 || m.numBytes > 3) continue;
+        const auto message = m.getMessage();
+        kiokuito::NoteEvent e;
+        e.at = m.samplePosition;
+        if (message.isNoteOnOrOff()) { e.note = message.getNoteNumber(); e.on = message.isNoteOn(); }
+        else if (! message.isAllNotesOff() && ! message.isAllSoundOff()) continue;
+        if (e.on) seenNote = true;
+        if (n < (int) notes.size()) notes[(size_t) n++] = e;
+        else if (! e.on) notes.back() = { e.at, -1, false };      // (more than 1024 in one block: rather silence than a key that hangs)
+    }
+    return n;
+}
+
 void KiokuitoAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
     juce::ScopedNoDenormals noDenormals;
+    const int noteCount = collectNotes (midi);
     midi.clear();
     const int total = buffer.getNumSamples();
     auto out = getBusBuffer (buffer, false, 0);
@@ -173,9 +225,13 @@ void KiokuitoAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
     auto in = getBusBuffer (buffer, true, 0);
     juce::AudioBuffer<float> side;
     if (auto* bus = getBus (true, 1); bus != nullptr && bus->isEnabled()) side = getBusBuffer (buffer, true, 1);
+    int note = 0;
     for (int from = 0; from < total;)
     {
         const int n = juce::jmin (total - from, (int) inL.size());
+        const auto* first = notes.data() + note;
+        int count = 0;
+        for (; note < noteCount && (notes[(size_t) note].at < from + n || from + n >= total); ++note, ++count) notes[(size_t) note].at = juce::jmax (0, notes[(size_t) note].at - from);
         const int inCh = in.getNumChannels(), sideCh = side.getNumChannels();
         const float* l = inCh > 0 ? in.getReadPointer (0) + from : nullptr;
         const float* r = inCh > 1 ? in.getReadPointer (1) + from : l;
@@ -203,10 +259,10 @@ void KiokuitoAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
             }
 
         if (numOut > 1)
-            engine.process (inL.data(), inR.data(), out.getWritePointer (0) + from, out.getWritePointer (1) + from, n, t);
+            engine.process (inL.data(), inR.data(), out.getWritePointer (0) + from, out.getWritePointer (1) + from, n, t, first, count);
         else
         {
-            engine.process (inL.data(), inR.data(), inL.data(), inR.data(), n, t);
+            engine.process (inL.data(), inR.data(), inL.data(), inR.data(), n, t, first, count);
             auto* o = out.getWritePointer (0) + from;
             for (int i = 0; i < n; ++i) o[i] = 0.5f * (inL[(size_t) i] + inR[(size_t) i]);
         }
@@ -283,6 +339,8 @@ void KiokuitoAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
     for (auto child : state)                                      // a project never opens recording or erasing
         if (isMomentary (child["id"].toString())) child.setProperty ("value", 0.0f, nullptr);
     state.setProperty ("zoom", zoom.load(), nullptr);
+    if (presetShown >= 0) state.setProperty ("preset", presetShown.load(), nullptr);
+    else state.removeProperty ("preset", nullptr);
     if (auto xml = state.createXml())
     {
         xml->setAttribute ("pluginVersion", JucePlugin_VersionString);
@@ -330,10 +388,17 @@ void KiokuitoAudioProcessor::setStateInformation (const void* data, int sizeInBy
     auto tree = juce::ValueTree::fromXml (*xml);
     for (auto child : tree)
         if (isMomentary (child["id"].toString())) child.setProperty ("value", 0.0f, nullptr);
+    // Tape and Notes did nothing before 0.3.0. Should they have been moved all the same (in Logic's own list of controls),
+    // they go back to doing nothing, so that the project sounds as it did.
+    if (const auto version = tree["pluginVersion"].toString(); version.startsWith ("0.1.") || version.startsWith ("0.2."))
+        for (auto child : tree)
+            for (int d = 0; d < 2; ++d)
+                if (const auto id = child["id"].toString(); id == deckId (d, dTape) || id == deckId (d, dNotes)) child.setProperty ("value", 0.0f, nullptr);
     engine.holdSwitches (true);                                   // (an armed deck must not take this for a press)
     apvts.replaceState (tree);
     engine.holdSwitches (false);
     if (tree.hasProperty ("zoom")) setZoom ((int) tree["zoom"]);
+    presetShown = tree.hasProperty ("preset") ? juce::jlimit (-1, kiokuito::presets::kCount - 1, (int) tree["preset"]) : -1;
     for (int d = 0; d < 2; ++d) library.fromProject (d, links[d]);
 }
 

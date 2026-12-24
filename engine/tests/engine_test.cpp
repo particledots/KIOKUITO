@@ -23,7 +23,8 @@ using Signal = std::function<float (long)>;
 
 struct Rig
 {
-    Engine e;
+    std::unique_ptr<Engine> made = std::make_unique<Engine>();     // (too large to have dozens of on the stack)
+    Engine& e = *made;
     Params p;
     Transport t;
     double sr;
@@ -32,6 +33,8 @@ struct Rig
     std::vector<float> inL, inR, outL, outR;           // everything heard so far
     double tempo = 0.0, bar = 4.0;                     // with a tempo: Logic plays a song, and this is where it is
     double quarters = 0.0;
+    std::vector<NoteEvent> notes;                      // to come; 'at' counts from the first sample of all
+    void note (int n, bool on, long later = 0) { notes.push_back ({ (int) (clock + later), n, on }); }
 
     explicit Rig (double rate = 48000.0, int b = 64) : sr (rate), block (b) { e.prepare (sr); }
     void run (long samples, const Signal& left = {}, const Signal& right = {})
@@ -52,7 +55,11 @@ struct Rig
                 t.quarters = quarters; t.perMinute = tempo; t.barLength = bar; t.barStart = std::floor (quarters / bar + 1.0e-9) * bar;
                 if (t.playing) quarters += n * tempo / 60.0 / sr;
             }
-            e.process (il.data(), ir.data(), ol.data(), orr.data(), n, t);
+            std::vector<NoteEvent> now, later;
+            for (auto v : notes) { if (v.at < clock + n) { v.at -= (int) clock; now.push_back (v); } else later.push_back (v); }
+            std::stable_sort (now.begin(), now.end(), [] (const NoteEvent& x, const NoteEvent& y) { return x.at < y.at; });
+            notes = later;
+            e.process (il.data(), ir.data(), ol.data(), orr.data(), n, t, now.data(), (int) now.size());
             inL.insert (inL.end(), il.begin(), il.begin() + n);
             inR.insert (inR.end(), ir.begin(), ir.begin() + n);
             outL.insert (outL.end(), ol.begin(), ol.begin() + n);
@@ -679,7 +686,13 @@ static void testMayhem (int seconds)
                 if (u() < 0.02f) k.retrigEvery = (int) (u() * 8.99f);
                 if (u() < 0.02f) k.clocks = 1 + (int) (u() * 63.0f);
                 if (u() < 0.02f) k.clockTo = (int) (u() * 2.99f);
+                if (u() < 0.02f) k.tape = u() < 0.4f ? 0.0f : u();
+                if (u() < 0.01f) k.notes = (int) (u() * 3.99f);
             }
+            if (u() < 0.02f) p.tapeType = (int) (u() * 3.99f);
+            if (u() < 0.01f) p.rootNote = 24 + (int) (u() * 72.99f);
+            std::vector<NoteEvent> notes;
+            for (int at = 0; at < n; at += 1 + (int) (u() * 900.0f)) if (u() < 0.4f) notes.push_back ({ at, u() < 0.02f ? -1 : (int) (u() * 127.99f), u() < 0.6f });
             if (u() < 0.05f) p.auxIn = 2.0f * u() - 1.0f;
             if (u() < 0.05f) p.auxOut = 2.0f * u() - 1.0f;
             if (u() < 0.05f) p.feedAB = u();
@@ -701,7 +714,7 @@ static void testMayhem (int seconds)
             if (u() < 0.01f) e.prepare (u() < 0.5f ? sr : 48000.0);
             if (u() < 0.1f) e.idle (p);
             e.setParams (p);
-            e.process (a.data(), b.data(), c.data(), d.data(), n, t);
+            e.process (a.data(), b.data(), c.data(), d.data(), n, t, notes.data(), (int) notes.size());
             for (int i = 0; i < n; ++i)
             {
                 if (! std::isfinite (c[(size_t) i]) || ! std::isfinite (d[(size_t) i])) { CHECK (false, "not a number after %ld samples", done + i); return; }
@@ -1155,6 +1168,296 @@ static void testNewTogether()
     CHECK (x == y, "the same twice"); CHECK (difference (x, 0, v, 0, (long) x.size()) < 1e-5, "and at another block size (%g)", difference (x, 0, v, 0, (long) x.size()));
 }
 
+// ------------------------------------------------------------------------------------------------ milestone 3
+
+// The pitch of a tone, in cents from 'hz', every 10 ms of a..b (its phase, followed)
+static std::vector<double> centsOf (const std::vector<float>& v, long a, long b, double hz, double sr)
+{
+    std::vector<double> out;
+    double z[4] {}, was = 0.0;
+    const double g = 1.0 - std::exp (-kTau * 60.0 / sr);
+    for (long i = a; i < b; ++i)
+    {
+        const double ph = kTau * hz * (double) (i - a) / sr;
+        z[0] += g * (v[(size_t) i] * std::sin (ph) - z[0]); z[1] += g * (v[(size_t) i] * std::cos (ph) - z[1]);
+        z[2] += g * (z[0] - z[2]); z[3] += g * (z[1] - z[3]);
+        const long k = i - a, every = (long) (sr / 100.0);
+        if (k % every != 0) continue;
+        const double p = std::atan2 (z[3], z[2]);
+        double d = p - was; while (d > kTau / 2) d -= kTau; while (d < -kTau / 2) d += kTau;
+        was = p;
+        if (k > (long) (0.1 * sr)) out.push_back (1200.0 * std::log2 (1.0 + d * 100.0 / kTau / hz));
+    }
+    return out;
+}
+
+static void testTapeSound()
+{
+    const char* names[4] = { "Warm", "Wobble", "Worn", "Broken" };
+    // At 0% nothing changes, whatever the type; and turned back to 0% the clean loop is there again, to the last bit
+    {
+        Rig a, b;
+        for (auto* r : { &a, &b }) r->record (0, 48000, noise (80), {}, true);
+        for (int type = 0; type < 4; ++type)
+        {
+            b.p.tapeType = type; a.run (5000); b.run (5000);
+            CHECK (difference (a.outL, a.now() - 5000, b.outL, b.now() - 5000, 5000) == 0.0, "%s at 0%%: bit for bit the clean loop", names[type]);
+            b.p.deck[0].tape = 1.0f; a.run (30000); b.run (30000);
+            CHECK (difference (a.outL, a.now() - 5000, b.outL, b.now() - 5000, 5000) > 0.01, "%s at 100%% is heard", names[type]);
+            b.p.deck[0].tape = 0.0f; a.run (5000); b.run (5000); a.run (5000); b.run (5000);
+            CHECK (difference (a.outL, a.now() - 5000, b.outL, b.now() - 5000, 5000) == 0.0, "%s turned down again: clean again", names[type]);
+        }
+        auto x = a.e.snapshot (0), y = b.e.snapshot (0); long wrong = 0;
+        for (int64_t i = 0; i < x->length; ++i) if (x->get (0, i) != y->get (0, i)) ++wrong;
+        CHECK (wrong == 0, "what is on the tape stayed clean");
+        // The track itself never goes through it
+        Rig t; t.p.deck[0].tape = t.p.deck[1].tape = 1.0f; t.p.tapeType = TapeBroken; t.run (20000, noise (81));
+        long touched = 0; for (long i = 0; i < t.now(); ++i) if (std::fabs (t.at (i) - t.inL[(size_t) i]) > 1e-7f) ++touched;
+        CHECK (touched == 0, "the track passes clean (%ld)", touched);
+    }
+    // What each type does at 100%, at three sample rates
+    for (double sr : { 44100.0, 48000.0, 96000.0 })
+        for (int type = 0; type < 4; ++type)
+        {
+            auto play = [&] (const Signal& s, float moving, double seconds)
+            {
+                TapeSound t; t.prepare (sr); t.set (type, 1.0f); t.restart (true);
+                std::vector<float> v; for (long i = 0; i < (long) (seconds * sr); ++i) { float l = s ? s (i) : 0.0f, r = l; t.process (l, r, moving, nullptr); v.push_back (l); }
+                return v;
+            };
+            const long from = (long) (0.5 * sr);
+            const auto tone = play (sine (1000.0, sr, 0.2f), 0.0f, 20.0);
+            const auto c = centsOf (tone, from, (long) tone.size(), 1000.0, sr);
+            const double up = *std::max_element (c.begin(), c.end()), under = *std::min_element (c.begin(), c.end());
+            const double least[4] = { 0.0, 30.0, 8.0, 65.0 }, most[4] = { 2.0, 55.0, 22.0, 115.0 };
+            CHECK (up > least[type] && -under > least[type] && up < most[type] && -under < most[type], "%s: the pitch sways from %.0f to %.0f cents", names[type], under, up);
+            double mean = 0; for (double x : c) mean += x; mean /= (double) c.size();
+            CHECK (std::fabs (mean) < 1.5, "%s: and is right on average (%.2f)", names[type], mean);
+            auto gain = [&] (double hz, float lev) { const auto v = play (sine (hz, sr, lev), 0.0f, 6.0); return 20.0 * std::log10 (rms (v, from, (long) v.size()) / (lev * 0.70710678)); };
+            const double bass = gain (80.0, 0.02f), mid = gain (1000.0, 0.02f), loud = gain (700.0, 0.6f), high = gain (8000.0, 0.02f);
+            const double wanted[4] = { 0.0, 0.0, 2.0, 3.0 };
+            CHECK (std::fabs (mid - wanted[type]) < 1.6 && std::fabs (loud - mid) < 1.2, "%s: level %+.1f dB quiet, %+.1f dB loud", names[type], mid, loud);
+            CHECK (type == TapeWarm ? bass > 0.7 && bass < 1.6 && high < -1.5 && high > -5.0 : type == TapeWobble ? high > -1.0 && std::fabs (bass) < 0.5 : high < -10.0 && bass < -9.0, "%s: lows %+.1f dB, highs %+.1f dB", names[type], bass, high);
+            const auto still = play ({}, 0.0f, 3.0), runs = play ({}, 1.0f, 3.0);
+            const double hiss = 20.0 * std::log10 (rms (runs, from, (long) runs.size()) + 1e-12);
+            CHECK (peak (still, 0, (long) still.size()) < 1e-12f && (type < TapeWorn ? hiss < -200.0 : hiss > -58.0 && hiss < -42.0), "%s: hiss %.0f dB while the tape runs, none when it stands", names[type], hiss);
+            // Never late by more than 10 ms
+            double back = 0; { TapeSound t; t.prepare (sr); t.set (type, 1.0f); t.restart (true); const long every = (long) (0.05 * sr); long sent = 0; float best = 0; double when = 0;
+              for (long i = 0; i < (long) (10.0 * sr); ++i) { if (i % every == 0) { if (sent > 0) back = std::max (back, when); sent = i; best = 0; } float l = i % every == 0 ? 0.3f : 0.0f, r = l; t.process (l, r, 0.0f, nullptr); if (std::fabs (l) > best) { best = std::fabs (l); when = (double) (i - sent) / sr * 1000.0; } } }
+            CHECK (back < 10.0, "%s: at most %.1f ms late", names[type], back);
+            if (sr == 48000.0) std::printf ("tape %-7s 100%%: pitch %+.0f to %+.0f cents, 80 Hz %+.1f dB, 8 kHz %+.1f dB, loud tones %+.1f dB, hiss %.0f dB, up to %.1f ms late\n", names[type], under, up, bass, high, loud, std::max (-200.0, hiss), back);
+        }
+    // Two bounces are the same, whatever was played before; at any block size
+    for (int type = 0; type < 4; ++type)
+    {
+        auto bounce = [type] (long before, int block)
+        {
+            Rig r (48000.0, block); r.t.known = true; r.t.playing = true; r.p.tapeType = type; r.p.deck[0].tape = 0.8f; r.p.deck[1].tape = 0.3f;
+            r.record (0, 38400, noise (82)); r.run (before); r.t.playing = false; r.run (9600); r.t.playing = true; const long a = r.now(); r.run (192000);
+            return std::vector<float> (r.outL.begin() + a, r.outL.end());
+        };
+        const auto x = bounce (0, 64), y = bounce (76800 + 12345 / 64 * 64, 64), z = bounce (0, 480);
+        CHECK (x == y, "%s: two bounces are the same", names[type]);
+        CHECK (difference (x, 0, z, 0, (long) x.size()) < 1e-5, "%s: at another block size too (%g)", names[type], difference (x, 0, z, 0, (long) x.size()));
+    }
+    // Linked decks share the wobble and the dips, so a loop on both stays together
+    {
+        double off = 0; std::vector<float> a, b;
+        for (int side = 0; side < 2; ++side) { Rig q; q.p.link = true; q.p.tapeType = TapeWobble; q.p.deck[0].tape = 1.0f; q.p.auxOut = side == 0 ? -1.0f : 1.0f; q.record (0, 48000, sine (300.0, 48000.0, 0.3f)); q.run (200000); (side == 0 ? a : b) = q.outL; }
+        for (size_t i = a.size() - 150000; i < a.size(); ++i) off = std::max (off, (double) std::fabs (a[i] - b[i]));
+        CHECK (off < 1e-6, "linked decks wobble together (%g)", off);
+    }
+    // It never makes decks that feed each other build up: after the sound stops they do not grow
+    for (int type = 0; type < 4; ++type)
+    {
+        Rig f (48000.0, 256); f.p.tapeType = type; for (auto& d : f.p.deck) { d.tape = 1.0f; d.dub = 0.5f; }
+        f.record (0, 24000, noise (83, 0.3f), {}, false); f.record (1, 17000, noise (84, 0.3f), {}, false);
+        f.p.feedAB = f.p.feedBA = 0.4f; for (auto& d : f.p.deck) d.rec = true;
+        f.run (48000 * 5); const double early = rms (f.outL, f.now() - 48000 * 3, f.now()); f.run (48000 * 60); const double late_ = rms (f.outL, f.now() - 48000 * 3, f.now());
+        CHECK (late_ < early * 0.7 + 0.02, "%s: feeding each other for a minute: %g, then %g", names[type], early, late_);
+        for (auto& d : f.p.deck) d.dub = 1.0f;
+        f.p.feedAB = f.p.feedBA = 1.0f; f.run (48000 * 60, noise (85, 0.5f));
+        double mean = 0; for (long i = f.now() - 48000; i < f.now(); ++i) mean += f.at (i);
+        CHECK (peak (f.outL, f.now() - 48000, f.now()) < 2.6f && std::fabs (mean / 48000.0) < 0.2, "%s: everything at full for a minute: peak %g, offset %g", names[type], peak (f.outL, f.now() - 48000, f.now()), mean / 48000.0);
+    }
+}
+
+// The strongest of the tones a chord could be made of: which of them sound?
+static double toneIn (const Rig& r, long from, long n, double hz) { return level (r.outL, from, from + n, hz, r.sr); }
+
+static void testNotes()
+{
+    // A loop of whole waves of 300 Hz: its pitch says which note plays
+    const double hz = 300.0;
+    auto fresh = [&] (Rig& r, int mode, int heads = OneHead) { r.p.deck[0].notes = mode; r.p.deck[0].heads = heads; r.record (0, 48000, sine (hz, r.sr, 0.3f)); r.run (9600); };
+    auto pitch = [&] (Rig& r, double semis) { r.run (19200); const long a = r.now() - 9600; return toneIn (r, a, 9600, hz * std::exp2 (semis / 12.0)); };
+    // Pitch: every note in tune, the loop keeps its place, the note stays when the key is let go
+    {
+        Rig r; fresh (r, NotesPitch);
+        CHECK (pitch (r, 0) > 0.29, "before the first note: the loop as it was (%g)", pitch (r, 0));
+        for (int n : { 60, 67, 48, 55, 71, 84, 36 })
+        {
+            r.note (n, true); r.run (4800); r.note (n, false);
+            const double want = std::exp2 ((n - 60) / 12.0);
+            CHECK (std::fabs (r.e.view (0).speed - want) < 1e-4 * want, "note %d: speed %g, not %g", n, r.e.view (0).speed.load(), want);
+            CHECK (pitch (r, n - 60) > 0.28, "note %d is in tune, and stays (%g)", n, pitch (r, n - 60));
+        }
+        r.note (85, true); r.run (4800); CHECK (std::fabs (r.e.view (0).speed - std::exp2 (13.0 / 12.0)) < 1e-4, "a note above the tape's limit plays an octave lower (%g)", r.e.view (0).speed.load());
+        r.note (127, true); r.run (4800); CHECK (r.e.view (0).speed <= 4.0001 && r.e.view (0).speed > 2.0, "the highest note too (%g)", r.e.view (0).speed.load());
+        // With the Speed knob, Snap and the Root note
+        r.p.deck[0].speed = -0.25f; r.note (67, true); r.run (9600);
+        CHECK (std::fabs (r.e.view (0).speed + 0.5 * std::exp2 (7.0 / 12.0)) < 1e-4, "Speed -0.5x and a fifth: %g", r.e.view (0).speed.load());
+        r.p.deck[0].speed = 0.53f; r.p.deck[0].snap = SnapOctaves; r.note (61, true); r.run (9600);
+        CHECK (std::fabs (r.e.view (0).speed - std::exp2 (1.0 / 12.0)) < 1e-4, "Snap to octaves moves the knob, not the note (%g)", r.e.view (0).speed.load());
+        r.p.rootNote = 49; r.run (9600); CHECK (std::fabs (r.e.view (0).speed - 2.0) < 1e-4, "Root note an octave lower: %g", r.e.view (0).speed.load());
+        r.p.deck[0].notes = NotesOff; r.run (9600); CHECK (std::fabs (r.e.view (0).speed - 1.0) < 1e-4, "Notes off: the knob alone");
+        // Slew: a slide that takes its time
+        Rig s; fresh (s, NotesPitch); s.p.deck[0].slew = 0.5f; s.note (72, true); s.run (4800); const float mid = s.e.view (0).speed; s.run (9600);
+        CHECK (mid > 1.2f && mid < 1.8f && std::fabs (s.e.view (0).speed - 2.0f) < 1e-5f, "Slew slides from note to note (%g on the way)", mid);
+        // The loop keeps its place
+        Rig k; k.p.deck[0].notes = NotesPitch; k.record (0, 48000, {}); k.press (0, BtnRetrig); k.run (12000); const double was = k.e.view (0).headSeconds; k.note (60, true); k.run (640); CHECK (k.e.view (0).headSeconds - was < 0.02 && k.e.view (0).headSeconds > was, "Pitch does not start the loop again");
+    }
+    // A first recording takes no notice of notes, and its join is as clean as ever
+    for (int mode : { (int) NotesPitch, (int) NotesRetrig, (int) NotesHeld })
+    {
+        Rig r; r.p.deck[0].notes = mode; r.p.deck[0].rec = true; r.note (72, true); r.run (20000, noise (90)); r.note (55, true); r.run (10000, noise (90)); r.p.deck[0].rec = false; r.run (24000, noise (90));
+        auto s = r.e.snapshot (0); long wrong = 0; for (int64_t i = 0; i < s->length + 11000; ++i) if (s->get (0, i) != r.inL[(size_t) i]) ++wrong;
+        CHECK (s->length == 30000 && wrong == 0, "recorded at the knob's speed with notes going on, the tail too (%ld wrong)", wrong);
+    }
+    // Pitch + retrigger: from Start, on the very sample
+    {
+        Rig r; r.p.deck[0].notes = NotesRetrig; r.record (0, 48000, noise (91)); r.p.deck[0].start = 0.25f; r.run (7000);
+        r.note (60, true, 37); const long a = r.now() + 37; r.run (9600);
+        double e = 0; for (long i = 200; i < 9000; ++i) e = std::max (e, (double) std::fabs (r.at (a + i) - r.inL[(size_t) (12000 + i)]));
+        CHECK (e < 1e-6, "the root note plays from Start as it was recorded, on the sample (%g)", e);
+        r.note (72, true); const long b = r.now(); r.run (4800);
+        CHECK (std::fabs (r.e.view (0).headSeconds - (0.25 + 2.0 * (r.now() - b) / 48000.0)) < 1e-4, "an octave up runs twice as fast from the first sample (%g)", r.e.view (0).headSeconds.load());
+        CHECK (r.e.view (0).heads == 1, "one playhead");
+        // One-shot: each note plays the part once
+        r.p.deck[0].playMode = OneShot; r.p.deck[0].length = 1.0f; r.run (60000); CHECK (r.e.view (0).state == DeckView::Resting, "one-shot: over"); r.note (67, true); r.run (4800); CHECK (r.e.view (0).state == DeckView::Playing, "a note plays it again"); r.run (60000); CHECK (r.e.view (0).state == DeckView::Resting, "once");
+    }
+    // Four playheads: all follow the newest note. Own speeds: each keeps its own, also in a chord.
+    {
+        Rig r; fresh (r, NotesRetrig, FourHeads); for (int n : { 60, 64, 67 }) { r.note (n, true); r.run (4800); }
+        r.run (9600); CHECK (r.e.view (0).heads == 4, "Four: %d playheads", r.e.view (0).heads.load());
+        const double all = pitch (r, 7), other = pitch (r, 0); CHECK (other < 0.03 && all > 0.05, "all play the newest note (%g, %g)", all, other);
+        Rig f; fresh (f, NotesRetrig, FourFree); for (int n : { 60, 64, 67, 70 }) f.note (n, true); f.run (9600);
+        double least = 1; for (int n : { 0, 4, 7, 10 }) least = std::min (least, pitch (f, n));
+        CHECK (f.e.view (0).heads == 4 && least > 0.15, "4 free: a chord of four, each its own note (%g)", least);
+        f.note (72, true); f.run (4800); CHECK (pitch (f, 12) > 0.15 && pitch (f, 0) < 0.03 && f.e.view (0).heads == 4, "a fifth note takes the oldest one's place (%g, %g)", pitch (f, 12), pitch (f, 0));
+    }
+    // Held notes: silent without a key, chords, and quickly gone when let go
+    {
+        Rig r; fresh (r, NotesHeld, FourHeads);
+        CHECK (peak (r.outL, r.now() - 4800, r.now()) == 0.0f && r.e.view (0).state == DeckView::Resting, "Held notes: silent without a key");
+        r.press (0, BtnRetrig); r.run (2000); CHECK (r.e.view (0).state == DeckView::Resting, "Retrigger plays nothing here");
+        for (int n : { 60, 64, 67, 71 }) r.note (n, true);
+        double least = 1; for (int n : { 0, 4, 7, 11 }) least = std::min (least, pitch (r, n));
+        CHECK (r.e.view (0).heads == 4 && least > 0.15, "a chord of four (%g)", least);
+        r.note (64, false); r.run (4800); CHECK (pitch (r, 4) < 0.03 && pitch (r, 0) > 0.2, "one key let go: that note alone stops");
+        r.p.deck[0].speed = 0.75f; r.run (9600); CHECK (pitch (r, 12) > 0.2 && pitch (r, 19) > 0.2, "the Speed knob moves them all");
+        r.p.deck[0].speed = 0.5f; r.run (4800); for (int n : { 60, 67, 71 }) r.note (n, false); r.run (1440); CHECK (peak (r.outL, r.now() - 64, r.now()) == 0.0f, "all let go: silent within 30 ms");
+        r.note (-1, false); r.note (62, true); r.run (4800); r.note (-1, false); r.run (4800); CHECK (peak (r.outL, r.now() - 640, r.now()) == 0.0f, "All notes off");
+        // One head: one note at a time
+        Rig q; fresh (q, NotesHeld); q.note (60, true); q.run (4800); q.note (67, true); q.run (4800); CHECK (pitch (q, 7) > 0.28 && pitch (q, 0) < 0.02 && q.e.view (0).heads == 1, "One: one note at a time"); q.note (60, false); CHECK (pitch (q, 7) > 0.28, "and it goes on when an older key is let go");
+        q.note (67, false); q.run (4800);
+        // Recording over it: without a key at the knob's speed; it goes back to waiting afterwards
+        q.p.deck[0].rec = true; q.run (24000, noise (92)); CHECK (q.e.view (0).state == DeckView::Overdubbing, "an overdub runs without a key"); q.p.deck[0].rec = false; q.run (9600); CHECK (q.e.view (0).state == DeckView::Resting, "and then it waits for keys again");
+        // Switched on while the loop plays, and off again
+        Rig w; w.record (0, 48000, sine (hz, 48000.0, 0.3f)); w.p.deck[0].notes = NotesHeld; w.run (4800); CHECK (w.e.view (0).state == DeckView::Resting, "switched on: it waits for keys"); w.p.deck[0].notes = NotesOff; w.run (9600); CHECK (w.e.view (0).state == DeckView::Playing && pitch (w, 0) > 0.28, "switched off: the loop plays by itself again");
+        for (int k = 0; k < 2; ++k)                  // the chord comes in the very block in which it is switched on
+        {
+            Rig v; v.record (0, 48000, sine (hz, 48000.0, 0.3f)); v.run (4800); v.p.deck[0].notes = NotesHeld; v.p.deck[0].heads = FourHeads; for (int n : { 60, 64, 67 }) v.note (n, true, 5 * k); v.run (9600);
+            CHECK (v.e.view (0).heads == 3 && pitch (v, 0) > 0.15 && pitch (v, 4) > 0.15 && pitch (v, 7) > 0.15, "switched on and played at once: %d playheads", v.e.view (0).heads.load());
+        }
+        // Logic stopped: a key plays all the same
+        Rig z; z.t.known = z.t.playing = true; fresh (z, NotesHeld); z.t.playing = false; z.run (9600); z.note (60, true); z.run (9600); CHECK (peak (z.outL, z.now() - 4800, z.now()) > 0.25f, "a key plays while Logic is stopped"); z.note (60, false); z.run (9600); CHECK (peak (z.outL, z.now() - 4800, z.now()) == 0.0f, "until it is let go");
+    }
+    // Notes while recording: the head follows, and what is recorded at a note's pitch plays back right at that pitch
+    {
+        Rig r; r.p.deck[0].notes = NotesPitch; r.record (0, 48000, {}); r.p.deck[0].dub = 1.0f; r.note (67, true); r.run (4800); r.p.deck[0].rec = true; r.run (96000, sine (500.0, 48000.0, 0.2f)); r.p.deck[0].rec = false; r.run (9600); r.note (55, true); r.run (4800);
+        const long a = r.now(); r.run (24000); CHECK (toneIn (r, a, 24000, 250.0) > 0.05, "recorded at a fifth up, played a fourth down: an octave lower (%g)", toneIn (r, a, 24000, 250.0));
+    }
+    // The octave echo of the README, by hand: a playhead at 2x and then the recording one at 1x
+    {
+        Rig r; r.record (0, 48000, {}); auto& d = r.p.deck[0]; d.heads = FourFree; d.monitor = MonitorOff; d.dub = 0.6f;
+        d.speed = 0.75f; r.press (0, BtnRetrig); r.run (4800); d.speed = 0.5f; r.press (0, BtnRetrig); r.run (4800); r.press (0, BtnHeadOff); r.run (4800);
+        d.rec = true; r.run (192000, sine (hz, 48000.0, 0.2f)); const long a = r.now() - 48000;
+        CHECK (r.e.view (0).heads == 2 && toneIn (r, a, 48000, 2.0 * hz) > 0.05, "the octave echo by hand (%g)", toneIn (r, a, 48000, 2.0 * hz));
+    }
+    // Two bounces with notes are the same, and at any block size; Logic's start goes back to the root
+    {
+        auto bounce = [&] (int block)
+        {
+            Rig r (48000.0, block); r.t.known = r.t.playing = true; r.p.deck[0].notes = NotesPitch; r.p.deck[1].notes = NotesHeld; r.p.deck[1].heads = FourHeads; r.p.deck[0].tape = 0.5f; r.p.tapeType = TapeWorn; r.p.deck[0].rec = r.p.deck[1].rec = true; r.run (48000, noise (93)); r.p.deck[0].rec = r.p.deck[1].rec = false; r.run (24000);
+            r.note (71, true); r.run (4800); r.t.playing = false; r.run (4800); r.note (-1, false); r.t.playing = true; const long a = r.now(); for (int k = 0; k < 20; ++k) { r.note (50 + k * 7 % 24, k % 3 != 2, 100 * k); r.run (4800); }
+            return std::vector<float> (r.outL.begin() + a, r.outL.end());
+        };
+        const auto x = bounce (64), y = bounce (64), z = bounce (480); CHECK (x == y && rms (x, 0, (long) x.size()) > 0.02, "two bounces with notes are the same"); CHECK (difference (x, 0, z, 0, (long) x.size()) < 1e-5, "and at another block size (%g)", difference (x, 0, z, 0, (long) x.size()));
+    }
+    // Link: deck B plays the same notes, in step to the sample
+    {
+        Rig r; r.p.link = true; r.p.deck[0].notes = NotesHeld; r.p.deck[0].heads = FourHeads; r.record (0, 48000, noise (94)); bool together = true;
+        auto same = [&] { auto &a = r.e.view (0), &b = r.e.view (1); if (a.heads != b.heads || a.state != b.state) return false; for (int k = 0; k < a.heads; ++k) if (a.headAt[k] != b.headAt[k]) return false; return true; };
+        for (int i = 0; i < 300; ++i) { r.note (48 + i * 5 % 30, i % 4 != 3, i % 60); if (i % 7 == 3) r.note (48 + (i - 3) * 5 % 30, false); if (i == 100) r.p.deck[0].notes = NotesRetrig; if (i == 200) r.p.deck[0].heads = FourFree; r.run (700); if (! same()) together = false; }
+        CHECK (together, "linked decks play notes together, to the sample");
+        // Linked while deck A holds a chord
+        Rig q; for (int d = 0; d < 2; ++d) q.p.deck[d].notes = d == 0 ? NotesHeld : NotesOff; q.p.deck[0].heads = FourHeads; q.p.auxIn = 0.0f; q.p.deck[0].rec = q.p.deck[1].rec = true; q.run (48000, noise (95)); q.p.deck[0].rec = q.p.deck[1].rec = false; q.run (20000);
+        q.note (60, true); q.note (65, true); q.run (4800); q.p.link = true; q.run (4800); CHECK (q.e.view (1).heads == 2, "Link takes over the chord (%d)", q.e.view (1).heads.load()); q.note (-1, false); q.run (4800); CHECK (q.e.view (1).state == DeckView::Resting && q.e.view (0).state == DeckView::Resting, "and lets it go");
+    }
+}
+
+static void testLastSweeps()
+{
+    // The click test once more: the tape and the notes in use, and changed all the time. (The tape's hiss and drive are bends
+    // of their own, so for Worn and Broken the measure is taken against the same type left alone.)
+    struct Case { const char* name; std::function<void (Rig&, long)> move; };
+    auto keys = [] (Rig& r, long i, int every) { if (i % every == 0) r.note (48 + (int) ((i / every) * 5 % 18), true, i % 64); if (i % every == every * 2 / 3) r.note (48 + (int) ((i / every) * 5 % 18), false, i % 50); };
+    auto four = [] (Rig& r, int mode) { r.p.deck[0].heads = r.p.deck[1].heads = mode; };
+    const Case cases[] = {
+        { "Tape swept, Warm and Wobble in turns", [] (Rig& r, long i) { r.p.deck[0].tape = 0.5f + 0.5f * (float) std::sin (i * 0.01); r.p.deck[1].tape = (i / 60) % 2 ? 1.0f : 0.0f; r.p.tapeType = (int) (i / 90) % 2; } },
+        { "Warm, all controls moved", [] (Rig& r, long i) { r.p.deck[0].tape = 1.0f; r.p.deck[0].speed = (float) std::sin (i * 0.003); r.p.deck[0].start = (i / 40) % 2 ? 0.1f : 0.6f; if (i % 50 == 0) r.press (0, BtnRetrig); } },
+        { "Wobble, Logic stopped and started, Link", [] (Rig& r, long i) { r.p.deck[0].tape = 1.0f; r.p.tapeType = TapeWobble; r.t.known = true; r.t.playing = (i / 90) % 3 != 0; r.p.link = (i / 140) % 2 == 1; r.p.onPlay = (int) (i / 700) % 2; } },
+        { "Pitch", [=] (Rig& r, long i) { r.p.deck[0].notes = r.p.deck[1].notes = NotesPitch; keys (r, i, 40); } },
+        { "Pitch with Slew and Speed through zero", [=] (Rig& r, long i) { r.p.deck[0].notes = NotesPitch; r.p.deck[0].slew = 0.4f; r.p.deck[0].speed = (float) std::sin (i * 0.004); keys (r, i, 60); } },
+        { "Pitch + retrigger, fast", [=] (Rig& r, long i) { r.p.deck[0].notes = r.p.deck[1].notes = NotesRetrig; keys (r, i, 9); } },
+        { "Pitch + retrigger, backwards, Start moved", [=] (Rig& r, long i) { r.p.deck[0].notes = NotesRetrig; r.p.deck[0].speed = (i / 200) % 2 ? -0.5f : 0.5f; r.p.deck[0].start = (i / 77) % 2 ? 0.2f : 0.5f; r.p.deck[0].length = 0.7f; keys (r, i, 31); } },
+        { "Pitch + retrigger, four", [=] (Rig& r, long i) { four (r, FourHeads); r.p.deck[0].notes = NotesRetrig; keys (r, i, 23); } },
+        { "Pitch + retrigger, own speeds, chords", [=] (Rig& r, long i) { four (r, FourFree); r.p.deck[0].notes = NotesRetrig; if (i % 70 == 0) for (int n : { 50, 55, 59 }) r.note (n + (int) (i / 70) % 5, true, i % 30); if (i % 9 == 0) r.press (0, BtnRetrig); } },
+        { "Pitch + retrigger, one-shot, clocks", [=] (Rig& r, long i) { r.p.deck[0].notes = NotesRetrig; r.p.deck[0].playMode = OneShot; r.p.deck[0].length = 0.6f; r.p.deck[0].clockTo = ClockOther; keys (r, i, 60); } },
+        { "Held notes, one", [=] (Rig& r, long i) { r.p.deck[0].notes = NotesHeld; keys (r, i, 25); } },
+        { "Held notes, chords, Speed and Length moved", [=] (Rig& r, long i) { four (r, FourHeads); r.p.deck[0].notes = r.p.deck[1].notes = NotesHeld; if (i % 80 == 0) for (int n : { 50, 55, 59 }) r.note (n + (int) (i / 80) % 7, true, i % 30); if (i % 80 == 60) r.note (-1, false); r.p.deck[0].speed = 0.5f + 0.2f * (float) std::sin (i * 0.01); r.p.deck[0].length = (i / 90) % 2 ? 0.5f : 0.9f; } },
+        { "Held notes, own speeds, a storm", [=] (Rig& r, long i) { four (r, FourFree); r.p.deck[0].notes = NotesHeld; keys (r, i, 3); } },
+        { "Held notes with the reel dragged, Erase, Undo", [=] (Rig& r, long i) { four (r, FourHeads); r.p.deck[0].notes = NotesHeld; keys (r, i, 30); r.e.drag (0, (i / 40) % 3 == 1, 2.0f * (float) std::sin (i * 0.05)); if (i % 200 == 90) r.press (0, BtnErase); if (i % 200 == 130) r.press (0, BtnUndo); } },
+        { "Notes and Heads switched while keys are held", [=] (Rig& r, long i) { r.p.deck[0].notes = (int) (i / 47) % 4; four (r, (int) (i / 101) % 3); keys (r, i, 20); r.p.deck[0].playMode = (int) (i / 500) % 2; } },
+        { "Link switched with notes", [=] (Rig& r, long i) { four (r, (int) (i / 400) % 3); r.p.deck[0].notes = 1 + (int) (i / 600) % 3; r.p.link = (i / 77) % 2 == 1; keys (r, i, 20); } },
+        { "Overdub silence with notes", [=] (Rig& r, long i) { four (r, (int) (i / 700) % 3); r.p.deck[0].notes = 1 + (int) (i / 300) % 3; r.p.deck[0].rec = (i / 60) % 2 == 0; r.p.deck[0].dub = 1.0f; keys (r, i, 22); } },
+    };
+    for (const auto& c : cases)
+    {
+        Rig r;
+        r.record (0, 40000, sine (200.0, 48000.0, 0.25f));
+        r.p.auxIn = 1.0f; r.record (1, 30000, sine (200.0, 48000.0, 0.25f)); r.p.auxIn = 0.0f;
+        r.run (640);
+        const long from = r.now();
+        for (long i = 0; i < 3000; ++i) { c.move (r, i); r.run (64); }
+        const double w = kTau * 200.0 * 4.0 / 48000.0;
+        const float s = sharpest (r.outL, from, r.now()), limit = (float) (2.0 * 0.5 * w * w) + 0.02f;
+        CHECK (s < limit, "%s: sharpest %g, limit %g", c.name, s, limit);
+        CHECK (peak (r.outL, from, r.now()) < 2.1f && rms (r.outL, from, r.now()) > 0.003, "%s: level (%g, %g)", c.name, peak (r.outL, from, r.now()), rms (r.outL, from, r.now()));
+    }
+    // Worn and Broken: types and amounts jumped, against the sharpest bend they have by themselves
+    float alone = 0.0f, moved = 0.0f;
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        Rig r; r.record (0, 40000, sine (200.0, 48000.0, 0.25f)); r.p.deck[0].tape = 1.0f; r.p.tapeType = TapeBroken; r.run (9600); const long from = r.now();
+        for (long i = 0; i < 6000; ++i) { if (pass == 1) { r.p.tapeType = (int) (i / 50) % 4; r.p.deck[0].tape = (i / 170) % 3 == 0 ? 0.0f : (i / 170) % 3 == 1 ? 1.0f : 0.4f; } r.run (64); }
+        (pass == 0 ? alone : moved) = sharpest (r.outL, from, r.now());
+    }
+    CHECK (moved < 1.3f * alone + 0.01f, "Tape type and amount jumped: sharpest %g, left alone %g", moved, alone);
+    std::printf ("sweeps, tape and notes: %d kinds, no clicks\n", (int) (sizeof (cases) / sizeof (cases[0])) + 1);
+}
+
 // ---- memory and CPU ----
 
 static double residentMB()
@@ -1232,7 +1535,7 @@ static void testCpu()
             const auto t0 = std::chrono::steady_clock::now(); run (4.0);
             best = std::min (best, std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count() / 4.0 * 100.0);
         }
-        std::printf ("cpu %-46s %.2f%% of one core\n", name, best);
+        std::printf ("cpu %-56s %.2f%% of one core\n", name, best);
         return best;
     };
     // Limit: 2%, for everyday use and for the most extreme setting there is.
@@ -1240,12 +1543,13 @@ static void testCpu()
     double everyday = measure ("both decks playing at 1x:", [] (Params&) {}, false);
     everyday = std::max (everyday, measure ("both decks overdubbing at 1x, feeding:", [] (Params& p) { p.feedAB = p.feedBA = 0.5f; }, true));
     everyday = std::max (everyday, measure ("both decks at 0.7x:", [] (Params& p) { p.deck[0].speed = p.deck[1].speed = 0.37f; }, false));
+    everyday = std::max (everyday, measure ("both decks at 0.7x, Tape on Broken:", [] (Params& p) { p.deck[0].speed = p.deck[1].speed = 0.37f; p.tapeType = TapeBroken; p.deck[0].tape = p.deck[1].tape = 1.0f; }, false));
     const double extreme = measure ("both decks overdubbing at -3.5x (extreme):", [] (Params& p) { p.deck[0].speed = p.deck[1].speed = -0.95f; }, true);
     // Four playheads on both decks: 4%.
     constexpr double kFourLimit = 4.0;
     auto four = [] (Params& p) { for (auto& d : p.deck) { d.heads = FourHeads; d.clockTo = ClockThis; d.clocks = 5; } };
     const double heads = measure ("both decks, four playheads at 0.7x:", [=] (Params& p) { four (p); p.deck[0].speed = p.deck[1].speed = 0.37f; }, false);
-    const double most = measure ("both decks, four playheads at -3.5x, overdubbing:", [=] (Params& p) { four (p); p.deck[0].speed = p.deck[1].speed = -0.95f; p.feedAB = p.feedBA = 0.5f; }, true);
+    const double most = measure ("both decks, four at -3.5x, overdubbing, Tape on Broken:", [=] (Params& p) { four (p); p.tapeType = TapeBroken; p.deck[0].tape = p.deck[1].tape = 1.0f; p.deck[0].speed = p.deck[1].speed = -0.95f; p.feedAB = p.feedBA = 0.5f; }, true);
     CHECK (heads < kFourLimit && most < kFourLimit, "four playheads on both decks: %.2f%% and %.2f%% (limit %g%%)", heads, most, kFourLimit);
     CHECK (everyday < kLimit, "everyday use %.2f%% (limit %g%%)", everyday, kLimit);
     CHECK (extreme < kExtremeLimit, "extreme setting %.2f%% (limit %g%%)", extreme, kExtremeLimit);
@@ -1260,6 +1564,7 @@ int main (int argc, char** argv)
     testDry(); testFirstLoop(); testJoin(); testSpeed(); testSweeps(); testOverdub(); testPileUp(); testFeed(); testUndo(); testLink();
     testTransport(); testMaxLength(); testOtherRate(); testShots(); testBadInput();
     testMonitor(); testOneShotRecord(); testOneShotPlay(); testHeads(); testQuantise(); testGrid(); testClock(); testSlew(); testNewSweeps(); testNewTogether();
+    testTapeSound(); testNotes(); testLastSweeps();
     testMayhem (soak); if (cpu) testCpu();
     std::printf ("engine tests: %d checks, %d failed\n", checks, failures);
     return failures == 0 ? 0 : 1;

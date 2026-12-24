@@ -1,7 +1,6 @@
 // Everything the controls can say to the engine, as plain numbers. Plain C++17, no JUCE.
 //
-// The plugin has 61 controls from version 0.1.0 on. The ones that belong to milestone 3 exist (so saved projects and
-// automation never break) but the engine does not use them yet; they are not in this struct until it does.
+// The plugin has 61 controls from version 0.1.0 on.
 
 #pragma once
 
@@ -16,6 +15,8 @@ namespace kiokuito
     enum PassMode   { Looping = 0, OneShot };              // for recording and for playing
     enum HeadsMode  { OneHead = 0, FourHeads, FourFree };  // FourFree: each playhead keeps the speed it was started with
     enum ClockTo    { ClockOff = 0, ClockThis, ClockOther };
+    enum NotesMode  { NotesOff = 0, NotesPitch, NotesRetrig, NotesHeld };
+    enum TapeType   { TapeWarm = 0, TapeWobble, TapeWorn, TapeBroken };
 
     struct DeckParams
     {
@@ -38,6 +39,9 @@ namespace kiokuito
         int   recSync = 0, retrigEvery = 0;     // menu entries: see Grid.h
         int   clocks = 4;            // clocks for each pass of the playing part
         int   clockTo = ClockOff;
+        // milestone 3; the same again
+        float tape = 0.0f;           // how much tape sound: see TapeSound.h
+        int   notes = NotesOff;
     };
 
     struct Params
@@ -50,7 +54,12 @@ namespace kiokuito
         bool  link = false;
         int   maxMinutes = 5;        // 3 or 5; taken up only while both decks are empty
         int   onPlay = RestartLoops;
+        int   tapeType = TapeWarm;
+        int   rootNote = 60;         // the note that plays at Speed's own speed (60 = C3 in Logic)
     };
+
+    // A note from Logic, on its exact sample of the block. note < 0: let go of all of them.
+    struct NoteEvent { int at = 0, note = -1; bool on = false; };
 
     // The buttons that are pressed rather than switched.
     enum Button { BtnErase = 1, BtnRetrig = 2, BtnUndo = 4, BtnHeadOff = 16 };      // (8: a load, inside the deck)

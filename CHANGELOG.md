@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.0 — milestone 3 (built; not yet tested in Logic)
+
+- The tape sound: Tape on each deck, 0 to 100%, and four types (Warm, Wobble, Worn, Broken). On what a loop plays and what the
+  other deck is fed; recordings and files stay clean.
+- Notes from MIDI: Pitch, Pitch + retrigger, Held notes (chords of up to four), with a Root note. They reach KIOKUITO in the
+  instrument slot, not in an Audio FX slot; the panel says so while none has come.
+- The PRESET menu: Init and eight presets. They never touch the loops.
+- No control was added, renamed or moved. Projects of 0.1.0 and 0.2.0 sound the same to the last bit. Tape and Notes did
+  nothing before, so in projects of 0.1.0 and 0.2.0 they open at 0% and Off.
+
 ## 0.2.0 — milestone 2 (tested in Logic on both Macs, 23 December 2026: works, no issues)
 
 - Monitor (On, When armed, Off), One-shot recording and playing, up to four playheads (all at one speed, or each at its own)

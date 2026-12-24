@@ -5,12 +5,6 @@
 namespace KkParams
 {
 
-int milestoneOf (DeckControl c)
-{
-    if (c == dTape || c == dNotes) return 3;
-    return c <= dOutLevel ? 1 : 2;
-}
-
 juce::String percentText (float v) { return juce::String (juce::roundToInt (v * 100.0f)) + "%"; }
 juce::String speedText (float rate) { return std::fabs (rate) < 0.0005f ? juce::String ("stopped") : juce::String (rate, 2) + "x"; }
 juce::String fadeText (float ms) { return juce::String (ms, ms < 9.95f ? 1 : 0) + " ms"; }

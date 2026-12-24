@@ -120,6 +120,13 @@ void KkLookAndFeel::positionComboBoxText (juce::ComboBox& box, juce::Label& labe
     label.setFont (menuFont());
 }
 
+void KkLookAndFeel::drawComboBoxTextWhenNothingSelected (juce::Graphics& g, juce::ComboBox& box, juce::Label& label)
+{
+    g.setColour (box.findColour (juce::ComboBox::textColourId));
+    g.setFont (menuFont());
+    g.drawText (box.getTextWhenNothingSelected(), label.getBounds(), juce::Justification::centred, false);
+}
+
 // ------------------------------------------------------------------------------------------------ knob
 
 KkKnob::KkKnob (juce::AudioProcessorValueTreeState& state, const char* paramId)

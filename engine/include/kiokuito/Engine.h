@@ -6,12 +6,15 @@
 // the loop off the other tape, never the live signal, so there is no path that can howl; layers that pile up between the
 // decks are held below full scale on the tape. Monitor can close the track's way through a deck.
 //
+// The tape sound (TapeSound.h) is laid over each deck's loop here, so it is in what is heard and in what is fed.
+//
 // Logic's grid (Rec sync, Retrig every) and the decks' clocks are worked out here, to the sample.
 
 #pragma once
 
 #include "Deck.h"
 #include "Grid.h"
+#include "TapeSound.h"
 
 #include <chrono>
 #include <memory>
@@ -27,7 +30,8 @@ namespace kiokuito
         void prepare (double sampleRate);                 // keeps the loops, also when the rate changes
         void setParams (const Params& p) { next = p; }    // before each process call
         // In and out may be the same memory. inR may be null (mono).
-        void process (const float* inL, const float* inR, float* outL, float* outR, int n, Transport t = {});
+        void process (const float* inL, const float* inR, float* outL, float* outR, int n, Transport t = {},
+                      const NoteEvent* notes = nullptr, int noteCount = 0);     // notes in the order of their samples
 
         // ---- from any other thread ----
         void press (int deck, int buttons) { buttons_[deck].fetch_or (buttons); }
@@ -66,6 +70,7 @@ namespace kiokuito
         std::atomic<uint64_t> stamps { 1 };
         ChunkPool pool;
         Deck decks[2];
+        TapeSound tapes[2];
 
         std::atomic<bool> busy { false };
         std::atomic<int64_t> lastAudio { -100000 };

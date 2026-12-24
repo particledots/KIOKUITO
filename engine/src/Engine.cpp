@@ -16,6 +16,8 @@ void Engine::prepare (double sampleRate)
     rate = sampleRate;
     glide = 1.0 - std::exp (-1.0 / (0.008 * rate));
     for (auto& d : decks) d.prepare (rate);
+    for (auto& t : tapes) t.prepare (rate);
+    for (auto& d : decks) d.allNotesOff();
     for (int d = 0; d < 2; ++d) { recGrid[d].reset(); retrigGrid[d].reset(); }
     first = true;
     freshStart = true;
@@ -46,7 +48,8 @@ void Engine::passOn (const Params& p)
     const DeckParams* use[2] = { &p.deck[0], p.link ? &p.deck[0] : &p.deck[1] };
     for (int d = 0; d < 2; ++d)
     {
-        decks[d].setParams (*use[d], maxNow.load());
+        decks[d].setParams (*use[d], maxNow.load(), p.rootNote);
+        tapes[d].set (p.tapeType, use[d]->tape);
         const int src = linked ? 0 : d;
         decks[d].setDrag (dragHeld[src].load(), dragRate[src].load());
     }
@@ -90,7 +93,7 @@ void Engine::serve()
     }
 }
 
-void Engine::process (const float* inL, const float* inR, float* outL, float* outR, int n, Transport t)
+void Engine::process (const float* inL, const float* inR, float* outL, float* outR, int n, Transport t, const NoteEvent* notes, int noteCount)
 {
     if (n <= 0) return;
     const Lock lock (busy);
@@ -108,7 +111,8 @@ void Engine::process (const float* inL, const float* inR, float* outL, float* ou
     else
     {
         if (t.playing && transportSeen && wasPlaying && freshStart) for (auto& d : decks) d.pause();      // (it was stopped in between)
-        if (t.playing && (! transportSeen || ! wasPlaying || freshStart)) for (auto& d : decks) d.restart();
+        if (t.playing && (! transportSeen || ! wasPlaying || freshStart))
+            for (int d = 0; d < 2; ++d) { tapes[d].restart (freshStart || decks[d].hushed()); decks[d].restart(); }
         if (! t.playing && (! transportSeen || wasPlaying)) for (auto& d : decks) d.pause();
     }
     if (t.known) { wasPlaying = t.playing; transportSeen = true; }
@@ -123,8 +127,16 @@ void Engine::process (const float* inL, const float* inR, float* outL, float* ou
         retrigGrid[d].begin (k.retrigEvery, t, rate, n);
     }
 
+    int note = 0;
     for (int i = 0; i < n; ++i)
     {
+        for (; note < noteCount && (notes[note].at <= i || i == n - 1); ++note)
+            for (auto& d : decks)
+            {
+                if (notes[note].note < 0) d.allNotesOff();
+                else if (notes[note].on) d.noteOn (notes[note].note);
+                else d.noteOff (notes[note].note);
+            }
         for (int d = 0; d < 2; ++d)
         {
             if (retrigGrid[d].hit (i)) decks[d].trigger (0.0);
@@ -142,6 +154,7 @@ void Engine::process (const float* inL, const float* inR, float* outL, float* ou
         {
             const float g = in_[k].next (glide), f = feed[k].next (glide), y = cross_[k].next (glide);
             decks[k].tick (g * l + f * before[1 - k][0], g * r + f * before[1 - k][1], loop[k][0], loop[k][1]);
+            tapes[k].process (loop[k][0], loop[k][1], decks[k].moving(), k == 1 ? &tapes[0] : nullptr, linked);
             sl += y * o[k] * loop[k][0];
             sr += y * o[k] * loop[k][1];
         }

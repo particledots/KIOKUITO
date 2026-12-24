@@ -3,14 +3,16 @@
 //   1. The list of controls is exactly the stored one (golden/layout-0.1.0.txt: ids, order, version, ranges, defaults,
 //      menu lists). From 0.1.0 on nothing may be renamed, reordered, re-ranged or removed; new controls only at the end.
 //   2. Saved projects: this version's state comes back exactly, and a project saved by every earlier version
-//      (golden/state-<version>.xml, written once by that version) loads with every control as it was saved. A project
-//      never opens with Record, Erase, Retrigger or Undo pressed.
+//      (golden/state-<version>.xml, written once by that version) loads with every control as it was saved. Only Tape and
+//      Notes, which did nothing before 0.3.0, come back at 0% and Off from older ones. A project never opens with Record,
+//      Erase, Retrigger or Undo pressed. Presets: what they set and what they leave alone.
 //   3. Sound through the plugin: the track passes untouched; every bus layout; the side chain stands in for a silent track;
-//      Record, Erase, Undo and Retrigger from automation; Logic's Play and Stop.
+//      Record, Erase, Undo and Retrigger from automation; Logic's Play and Stop;
+//      notes from MIDI, on their samples.
 //   4. Loops kept with a project: saved, closed and reopened, the loops are back exactly; copies of the plugin; missing files.
 //   5. Bounces, many times faster than real time: nothing recorded is lost, and two bounces are the same to the last bit.
-//   6. The panel: every zoom, every text fits and touches nothing, no controls overlap, later milestones are dimmed and
-//      switched off, buttons, reels and status words do what they say.
+//   6. The panel: every zoom, every text fits and touches nothing, no controls overlap, every control is there and works,
+//      buttons, menus, reels and status words do what they say.
 //   7. Drawing: the fixed artwork is a stored picture; the live update costs much less than drawing the whole panel.
 //   8. Heavy random automation through the plugin stays finite and bounded. CPU of the whole plugin layer.
 //
@@ -43,7 +45,7 @@ static int checks = 0, failures = 0;
     } while (0)
 
 static constexpr int kShippedControls = 61;                   // 0.1.0
-static const char* const kVersions[] = { "0.1.0", "0.2.0" };  // every version whose saved state is stored in golden/
+static const char* const kVersions[] = { "0.1.0", "0.2.0", "0.3.0" };  // every version whose saved state is stored in golden/
 using Proc = KiokuitoAudioProcessor;
 
 static std::vector<juce::RangedAudioParameter*> allParams (Proc& proc)
@@ -125,6 +127,7 @@ static void writeGolden (const juce::File& goldenDir)
     const auto f = goldenDir.getChildFile (juce::String ("state-") + JucePlugin_VersionString + ".xml");
     if (f.existsAsFile()) { std::printf ("%s exists: not replaced\n", f.getFullPathName().toRawUTF8()); return; }
     Proc proc;
+    proc.applyPreset (6);                                     // (its name is saved; the controls are moved all over afterwards)
     std::mt19937 g (2026u);
     for (auto* p : allParams (proc))
         p->setValueNotifyingHost (std::uniform_real_distribution<float> (0.0f, 1.0f) (g));
@@ -272,6 +275,7 @@ static void testSavedProjects (const juce::File& goldenDir)
         juce::AudioProcessor::copyXmlToBinary (*xml, block);
         Proc loaded;
         openProject (loaded, block);
+        const bool beforeTape = juce::String (version) < "0.3.0";
         int checked = 0, wrong = 0;
         for (auto* e : xml->getChildWithTagNameIterator ("PARAM"))
         {
@@ -279,11 +283,13 @@ static void testSavedProjects (const juce::File& goldenDir)
             auto* p = param (loaded, id);
             if (p == nullptr) { ++wrong; std::printf ("  %s: control %s is gone\n", version, id.toRawUTF8()); continue; }
             ++checked;
-            const float want = momentary (id) ? 0.0f : (float) e->getDoubleAttribute ("value");
+            const bool silent = beforeTape && (id.startsWith ("tapeA") || id.startsWith ("tapeB") || id.startsWith ("notes"));
+            const float want = momentary (id) || silent ? 0.0f : (float) e->getDoubleAttribute ("value");
             if (std::fabs (realValue (p) - want) > 1.0e-4f) { ++wrong; std::printf ("  %s: %s is %g, saved %g\n", version, id.toRawUTF8(), realValue (p), want); }
         }
         CHECK (checked >= kShippedControls && wrong == 0, "project saved by %s: %d controls restored, %d wrong", version, checked, wrong);
         CHECK (loaded.getZoom() == xml->getIntAttribute ("zoom"), "%s: zoom", version);
+        CHECK (loaded.shownPreset() == xml->getIntAttribute ("preset", -1) && (! beforeTape || loaded.shownPreset() == -1), "%s: preset", version);
         // its loops are named (their files do not exist here), and saving the project again keeps the links
         loaded.getLibrary().waitForWrites();
         loaded.tickNow();
@@ -297,14 +303,14 @@ static void testSavedProjects (const juce::File& goldenDir)
     Proc fresh;
     const Params want, got = fresh.readParams();
     bool same = got.auxIn == want.auxIn && got.auxOut == want.auxOut && got.feedAB == want.feedAB && got.feedBA == want.feedBA && got.link == want.link
-                && got.maxMinutes == want.maxMinutes && got.onPlay == want.onPlay;
+                && got.maxMinutes == want.maxMinutes && got.onPlay == want.onPlay && got.tapeType == want.tapeType && got.rootNote == want.rootNote;
     for (int d = 0; d < 2; ++d)
     {
         const auto &a = want.deck[d], &b = got.deck[d];
         same = same && a.rec == b.rec && a.recStyle == b.recStyle && std::fabs (a.speed - b.speed) < 1e-5f && a.snap == b.snap && a.start == b.start && a.length == b.length
                && std::fabs (a.fadeMs - b.fadeMs) < 1e-3f && a.inLevel == b.inLevel && std::fabs (a.dub - b.dub) < 1e-5f && a.outLevel == b.outLevel
                && a.slew == b.slew && a.monitor == b.monitor && a.recMode == b.recMode && a.playMode == b.playMode && a.heads == b.heads && a.quant == b.quant
-               && a.recSync == b.recSync && a.retrigEvery == b.retrigEvery && a.clocks == b.clocks && a.clockTo == b.clockTo;
+               && a.recSync == b.recSync && a.retrigEvery == b.retrigEvery && a.clocks == b.clocks && a.clockTo == b.clockTo && a.tape == b.tape && a.notes == b.notes;
     }
     CHECK (same, "the control defaults are the engine's first-load settings");
     CHECK (Proc::kZooms[fresh.getZoom()] == 1.0f, "default zoom 100%%");
@@ -312,6 +318,60 @@ static void testSavedProjects (const juce::File& goldenDir)
     juce::MemoryBlock junk ("not a project", 13);
     openProject (fresh, junk);
     CHECK (fresh.readParams().maxMinutes == 5, "rubbish as project data changes nothing");
+}
+
+static void testPresets()
+{
+    freshHome ("presets");
+    // What a preset may never touch
+    auto leftAlone = [] (const juce::String& id)
+    {
+        if (momentary (id)) return true;
+        for (auto* n : { "inLevelA", "inLevelB", "outLevelA", "outLevelB", "auxIn", "auxOut", "feedAB", "feedBA", "link", "maxLoop", "onPlay", "rootNote" }) if (id == n) return true;
+        return false;
+    };
+    Runner r;
+    r.record (0, 24064, 51); r.record (1, 20480, 52); r.settle();
+    const auto a = r.proc.getEngine().snapshot (0), b = r.proc.getEngine().snapshot (1);
+    CHECK (r.proc.shownPreset() == -1, "no preset at first");
+    std::mt19937 g (61u);
+    juce::StringArray seen;
+    for (int i = 0; i < presets::kCount; ++i)
+    {
+        for (auto* p : allParams (r.proc)) if (! momentary (p->paramID) && p->paramID != maxLoop) p->setValueNotifyingHost (std::uniform_real_distribution<float> (0.0f, 1.0f) (g));
+        std::vector<float> before; for (auto* p : allParams (r.proc)) before.push_back (p->getValue());
+        r.proc.applyPreset (i);
+        int touched = 0, wrong = 0, k = 0; juce::String all;
+        for (auto* p : allParams (r.proc)) { if (leftAlone (p->paramID) && p->getValue() != before[(size_t) k]) ++touched; if (! leftAlone (p->paramID)) all << juce::String (p->getValue(), 4) << " "; ++k; }
+        const auto want = presets::get (i); const auto got = r.proc.readParams();
+        for (int d = 0; d < 2; ++d)
+        {
+            const auto &x = want.deck, &y = got.deck[d];
+            auto near_ = [&wrong] (float u, float v) { if (std::fabs (u - v) > 2.0e-3f) ++wrong; };
+            near_ (x.speed, y.speed); near_ (x.start, y.start); near_ (x.length, y.length); near_ (x.fadeMs, y.fadeMs); near_ (x.dub, y.dub); near_ (x.slew, y.slew); near_ (x.tape, y.tape);
+            if (x.recStyle != y.recStyle || x.snap != y.snap || x.monitor != y.monitor || x.recMode != y.recMode || x.playMode != y.playMode || x.heads != y.heads || x.quant != y.quant || x.recSync != y.recSync
+                || x.retrigEvery != y.retrigEvery || x.clocks != y.clocks || x.clockTo != y.clockTo || x.notes != y.notes) ++wrong;
+        }
+        CHECK (touched == 0 && wrong == 0 && got.tapeType == want.tapeType && r.proc.shownPreset() == i, "preset %s: %d controls that are not its business, %d settings wrong", presets::name (i), touched, wrong);
+        CHECK (! seen.contains (all), "preset %s is like another one", presets::name (i)); seen.add (all);
+        if (i == 0) { int off = 0; for (auto* p : allParams (r.proc)) if (! leftAlone (p->paramID) && std::fabs (p->getValue() - p->getDefaultValue()) > 1e-4f) ++off; CHECK (off == 0, "Init: %d controls not at their defaults", off); }
+        r.run (20480, 53);
+        Proc again; openProject (again, saveProject (r.proc)); CHECK (again.shownPreset() == i, "the preset's name is saved with the project (%d)", again.shownPreset());
+    }
+    auto same = [] (const std::shared_ptr<Shot>& x, const std::shared_ptr<Shot>& y) { if (x == nullptr || y == nullptr || x->length != y->length) return false; for (int64_t i = 0; i < x->length; ++i) if (x->get (0, i) != y->get (0, i)) return false; return true; };
+    CHECK (same (a, r.proc.getEngine().snapshot (0)) && same (b, r.proc.getEngine().snapshot (1)), "all presets later, both loops are untouched");
+    CHECK (r.proc.getNumPrograms() == 1, "the presets are not Logic's own, so Logic can never set one by itself");
+    // How loud they are, beside Init, with the same loop: none is a shock (those for notes with the root held)
+    double least = 100, most = -100, init = 0;
+    for (int i = 0; i < presets::kCount; ++i)
+    {
+        Runner q; q.logic.quarters = 0.0; q.record (0, 96000, 54); q.proc.applyPreset (i); q.midi.clear();
+        q.run (4096); q.midi.addEvent (juce::MidiMessage::noteOn (1, 60, 0.8f), 0); q.run (256); q.midi.clear(); const auto from = q.out.size(); q.run (48000 * 4);
+        const double lev = 20.0 * std::log10 (rmsOf (q.out, from, q.out.size()) + 1e-9); if (i == 0) init = lev;
+        least = std::min (least, lev - init); most = std::max (most, lev - init);
+        CHECK (lev - init > -9.0 && lev - init < 5.0, "preset %s: %+.1f dB beside Init", presets::name (i), lev - init);
+    }
+    std::printf ("saved project: %d presets set what they should and nothing else; %+.1f to %+.1f dB beside Init\n", presets::kCount, least, most);
 }
 
 // ------------------------------------------------------------------------------------------------ 3. sound
@@ -371,6 +431,27 @@ static void testSound()
         CHECK (r.view (0).state == DeckView::Empty, "Erase works while Logic is stopped");
         r.tap (deckId (0, dUndo)); r.proc.tickNow();
         CHECK (r.view (0).state != DeckView::Empty, "Undo too");
+    }
+    // Notes from MIDI: any channel, on their exact sample, through every kind of message
+    {
+        Runner r; r.record (0, 48128, 16); r.run (4096);
+        auto send = [&] (const juce::MidiMessage& m, int at) { r.midi.clear(); r.midi.addEvent (m, at); r.run (256); r.midi.clear(); };
+        send (juce::MidiMessage::noteOn (1, 72, 0.5f), 10); r.run (4096); CHECK (std::fabs (r.view (0).speed - 1.0) < 1e-6 && r.proc.noteSeen(), "Notes off: notes do nothing");
+        set (r.proc, "notesA", 1.0f); r.run (512); send (juce::MidiMessage::noteOn (7, 72, 0.5f), 10); r.run (8192); CHECK (std::fabs (r.view (0).speed - 2.0) < 1e-4, "Pitch: an octave up on channel 7 (%g)", r.view (0).speed.load());
+        set (r.proc, rootNote, 72.0f); r.run (8192); CHECK (std::fabs (r.view (0).speed - 1.0) < 1e-4, "Root note C4 (%g)", r.view (0).speed.load());
+        set (r.proc, "notesA", 2.0f); r.run (8192); const auto from = r.out.size(); send (juce::MidiMessage::noteOn (1, 72, 0.5f), 100); r.run (4096);
+        double e = 0; for (size_t i = 200; i < 3000; ++i) e = std::max (e, (double) std::fabs (r.out[from + 100 + i] - r.in[i])); CHECK (e < 1e-6, "Pitch + retrigger: from Start, on the note's sample (%g)", e);
+        set (r.proc, "notesA", 3.0f); r.run (4096); CHECK (r.view (0).state == DeckView::Resting, "Held notes: waiting");
+        send (juce::MidiMessage::noteOn (1, 72, 0.5f), 0); r.run (4096); CHECK (r.view (0).state == DeckView::Playing, "a key"); send (juce::MidiMessage::noteOn (1, 72, 0.0f), 0); r.run (4096); CHECK (r.view (0).state == DeckView::Resting, "a note-on without velocity lets go");
+        send (juce::MidiMessage::noteOn (2, 70, 0.5f), 0); r.run (1024); send (juce::MidiMessage::allNotesOff (2), 0); r.run (4096); CHECK (r.view (0).state == DeckView::Resting, "All notes off");
+        // More than anyone can play, in one block; then all let go
+        r.midi.clear(); for (int i = 0; i < 3000; ++i) r.midi.addEvent (juce::MidiMessage::noteOn (1, i % 128, 0.5f), i % 256); for (int i = 0; i < 128; ++i) r.midi.addEvent (juce::MidiMessage::noteOff (1, i), 255); r.run (256); r.midi.clear(); r.run (4096);
+        CHECK (r.view (0).state == DeckView::Resting, "3000 notes in a block: no key hangs");
+        // An over-long block keeps its notes in place
+        Runner q (48000.0, 64); q.record (0, 32768, 17); set (q.proc, "notesA", 3.0f); q.run (4096);
+        juce::AudioBuffer<float> big (q.channels, 40000); big.clear(); juce::MidiBuffer m; m.addEvent (juce::MidiMessage::noteOn (1, 60, 0.5f), 20000); m.addEvent (juce::MidiMessage::noteOff (1, 60), 30000); q.proc.processBlock (big, m);
+        auto loudest = [&] (int a, int b) { return big.getMagnitude (0, a, b - a); };
+        CHECK (loudest (0, 20000) == 0.0f && loudest (20100, 30000) > 0.2f && loudest (32000, 40000) == 0.0f && m.isEmpty(), "an over-long block: the note from 20000 to 30000 (%g %g %g)", loudest (0, 20000), loudest (20100, 30000), loudest (32000, 40000));
     }
     // Bus layouts
     {
@@ -641,16 +722,15 @@ static void testPanel()
     CHECK (tooWide == 0 && notFit == 0, "%d menu entries too wide (of %d menus), %d labels that do not fit", tooWide, menus, notFit);
     std::printf ("panel: %d texts and %d controls, none touching or overlapping; %d menus and %d switches whose texts all fit\n", texts, (int) controls.size(), menus, switches);
 
-    // Every control of the list is on the panel; those of later milestones are dimmed and switched off, the others work
+    // Every control of the list is on the panel, and works
     int missing = 0, wrongState = 0;
     for (int i = 0; i < (int) allParams (proc).size(); ++i)
     {
         const auto id = allParams (proc)[(size_t) i]->paramID;
         auto* c = panel.findControl (id);
         if (c == nullptr) { ++missing; std::printf ("  not on the panel: %s\n", id.toRawUTF8()); continue; }
-        const bool later = i < 2 * kDeckControls ? milestoneOf ((DeckControl) (i % kDeckControls)) > 2 : id == tapeType || id == rootNote;
         const bool idle = id.startsWith ("headOff");           // (dimmed with one playhead, as there is none to remove)
-        if (later != ! c->isEnabled() || (later || idle) != (dimOf (*c) < 0.99f)) { ++wrongState; std::printf ("  %s: %s\n", id.toRawUTF8(), later ? "should be dimmed and off" : "should work"); }
+        if (! c->isEnabled() || idle != (dimOf (*c) < 0.99f)) { ++wrongState; std::printf ("  %s should work\n", id.toRawUTF8()); }
     }
     CHECK (missing == 0 && wrongState == 0, "%d controls not on the panel, %d wrongly dimmed or lit", missing, wrongState);
 
@@ -760,6 +840,32 @@ static void testPanel()
         CHECK (dimOf (*minus) > 0.99f && q.view (0).heads == 4 && pn.shownText ("slewA") == "224 ms", "four playheads; Slew reads %s", pn.shownText ("slewA").toRawUTF8());
         minus->click(); q.run (2048); CHECK (q.view (0).heads == 3, "the minus button");
         checkTexts (pn, "four playheads");
+    }
+
+    // Milestone 3 on the panel: the PRESET menu, Tape, Root note, and the words about notes
+    {
+        Runner q;
+        std::unique_ptr<juce::AudioProcessorEditor> e2 (q.proc.createEditor());
+        auto& pn = dynamic_cast<KiokuitoAudioProcessorEditor*> (e2.get())->getPanel();
+        auto& menu = pn.getPresetMenu();
+        pn.tickNow();
+        CHECK (menu.isEnabled() && menu.getNumItems() == presets::kCount && menu.getSelectedId() == 0 && menu.getTextWhenNothingSelected() == "PRESET", "the PRESET menu: %d entries, none chosen", menu.getNumItems());
+        q.record (0, 24064, 18);
+        menu.setSelectedId (8, juce::sendNotificationSync); q.run (4096); pn.tickNow();
+        CHECK (q.proc.readParams().deck[1].notes == NotesHeld && menu.getText() == "TAPE KEYS" && pn.shownText ("tapeA") == "35%", "Tape Keys chosen (%s, Tape %s)", menu.getText().toRawUTF8(), pn.shownText ("tapeA").toRawUTF8());
+        CHECK (pn.detailWords (0) == "plays while a key is held" && pn.messageWords().startsWith ("No notes yet"), "%s / %s", pn.detailWords (0).toRawUTF8(), pn.messageWords().toRawUTF8());
+        CHECK (widthOf (pn.detailWords (0), font (11.0f)) <= 188.0f && widthOf (pn.messageWords(), font (12.0f)) <= 580.0f, "the words fit (%.0f, %.0f)", widthOf (pn.detailWords (0), font (11.0f)), widthOf (pn.messageWords(), font (12.0f)));
+        checkTexts (pn, "Tape Keys");
+        q.midi.addEvent (juce::MidiMessage::noteOn (1, 60, 0.5f), 0); q.run (256); q.midi.clear(); q.run (2048); pn.tickNow();
+        CHECK (pn.messageWords().isEmpty() && q.view (0).state == DeckView::Playing, "a note: the message goes, the loop plays (%s)", pn.messageWords().toRawUTF8());
+        // The same preset again, after a knob was moved
+        set (q.proc, "tapeA", 0.9f); menu.setSelectedId (0, juce::dontSendNotification); menu.setSelectedId (8, juce::sendNotificationSync);
+        CHECK (std::fabs (q.proc.readParams().deck[0].tape - 0.35f) < 1e-4f, "the same preset can be chosen again");
+        CHECK (pn.rootMenu().getNumItems() == 73, "Root note: %d notes", pn.rootMenu().getNumItems());
+        int fits = 0; for (int n = 24; n <= 96; ++n) { pn.chooseRoot (n); pn.tickNow(); if (q.proc.readParams().rootNote == n && dynamic_cast<KkPush*> (pn.findControl (rootNote))->labelFits()) ++fits; }
+        CHECK (fits == 73, "each can be chosen, and its name fits (%d)", fits);
+        for (int t = 0; t < 4; ++t) { set (q.proc, tapeType, (float) t); CHECK (q.proc.readParams().tapeType == t, "Tape type"); }
+        std::printf ("panel: PRESET menu with %d entries, Tape, Tape type, Notes and Root note work\n", menu.getNumItems());
     }
 
     // The Old loops list
@@ -900,6 +1006,8 @@ static void testAutomation()
         {
             for (auto* p : ps) if (std::uniform_int_distribution<int> (0, 9) (g) == 0) p->setValueNotifyingHost (std::uniform_real_distribution<float> (0.0f, 1.0f) (g));
             if (b % 101 == 0) r.logic.playing = ! r.logic.playing;
+            r.midi.clear(); for (int k = 0; k < 3; ++k) { const int n = std::uniform_int_distribution<int> (0, 127) (g), at = std::uniform_int_distribution<int> (0, 511) (g); r.midi.addEvent (k == 0 ? juce::MidiMessage::noteOff (1, n) : juce::MidiMessage::noteOn (1, n, 0.7f), at); }
+            if (b % 97 == 0) r.proc.applyPreset (b / 97 % presets::kCount);
             r.run (512, 9);
             if (b % 5 == 0) panel.tickNow();
             if (b % 211 == 0) { const auto s = saveProject (r.proc); if (b % 422 == 0) openProject (r.proc, s); }
@@ -985,6 +1093,12 @@ static void writeSnapshots (const juce::File& dir)
         const auto image = editor->createComponentSnapshot (editor->getLocalBounds(), true, 1.0f);
         juce::FileOutputStream out (dir.getChildFile ("panel-old-loops.png")); out.setPosition (0); out.truncate(); juce::PNGImageFormat().writeImageToStream (image, out);
     }
+    // Milestone 3 in use: chords from held notes on both decks
+    {
+        Runner r; busy (r); set (r.proc, "recB", 0.0f); r.run (4096); r.proc.applyPreset (7);
+        r.midi.clear(); for (int n : { 48, 55, 64 }) r.midi.addEvent (juce::MidiMessage::noteOn (1, n, 0.7f), 0); r.run (256); r.midi.clear(); r.run (48000 * 4);
+        shoot (r, "panel-tape-keys.png", 1);
+    }
     for (auto [name, zoom] : { std::pair<const char*, int> { "panel-playing.png", 1 }, { "panel-playing-75.png", 0 }, { "panel-playing-200.png", 4 } }) { Runner r; busy (r); shoot (r, name, zoom); }
 }
 
@@ -997,6 +1111,7 @@ int main (int argc, char** argv)
     if (argc > 1 && juce::String (argv[1]) == "--write-golden") { writeGolden (golden); return 0; }
     { Proc proc; testControlList (proc, golden); }
     testSavedProjects (golden);
+    testPresets();
     testSound();
     testLoopsInProjects();
     testBounce();

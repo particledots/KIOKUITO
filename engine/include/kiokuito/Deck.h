@@ -9,6 +9,8 @@
 //   - Erase, Undo and Load fade the deck out for 5 ms, swap the tape, and fade in again.
 //   - With several playheads the newest one is the head described above: it follows Start on Retrigger, and it is the one
 //     that records. The older ones only play. Each fades in while the head's jump fades out, so nothing is heard twice.
+//   - Notes move the speed (Pitch), start the playing part as well (Pitch + retrigger), or are the only thing that plays it
+//     (Held notes: one playhead for each key held down). A first recording takes no notice of them.
 //   - A loop keeps its own sample rate. In a project at another rate it is read at a matching speed, so nothing is ever
 //     converted and nothing is lost.
 
@@ -51,7 +53,7 @@ namespace kiokuito
         ~Deck() { tape.clear (pool); undoTape.clear (pool); }
 
         void prepare (double hostRate);
-        void setParams (const DeckParams&, int maxMinutes);
+        void setParams (const DeckParams&, int maxMinutes, int rootNote);
         void press (int buttons)             { pressed |= buttons; }
         void load (const Shot* s)            { loading = s; }       // kept by the engine until loadDone()
         bool loadDone() const                { return loading == nullptr; }
@@ -69,6 +71,13 @@ namespace kiokuito
         bool lets() const;                   // the input is let through (Monitor)
         void settleSwitch();                 // the Rec switch was set by a project or by Link, not pressed
         void copySwitch (const Deck& other);
+
+        // ---- milestone 3 ----
+        void noteOn (int note);
+        void noteOff (int note);
+        void allNotesOff();
+        float moving() const;                // how fast the tape runs, 0..1, and how far it is faded in (for its hiss)
+        bool hushed() const                  { return tape.empty() || playGate <= 0.0f; }    // nothing of it is heard
 
         // One sample: what is to be recorded comes in, the loop goes out.
         void tick (float inL, float inR, float& outL, float& outR);
@@ -104,11 +113,13 @@ namespace kiokuito
             bool  bare = false;              // (backwards: read without the join's crossfade meanwhile)
             float left = 1.0f;               // how much of that fade is left
             double rate = 1.0, held = 1.0;   // FourFree: its own speed
+            int note = -1;                   // the note that started it
         };
         struct Extra : Player
         {
             bool live = false, leaving = false;
             bool  inStep = true;             // runs at the deck's speed (Four); else at its own (FourFree)
+            float fall = 0.0f;               // how fast it fades out when it leaves; 0 = in 3 ms
             float duck = 1.0f;               // steps aside while it crosses the recording head at another speed
             unsigned born = 0;
             TapeReader reader { true };
@@ -143,6 +154,15 @@ namespace kiokuito
         // passes and playheads
         bool once() const { return prm.playMode == OneShot; }
         bool freeSpeeds() const { return prm.heads == FourFree; }
+        bool byKeys() const { return prm.notes == NotesHeld; }                   // only keys start a playhead
+        bool jumpsInSpeed() const { return freeSpeeds() || prm.notes == NotesRetrig || prm.notes == NotesHeld; }
+        void retune();
+        void leapTo (double speed);
+        void startNote (int note);
+        void jumpToNote (int note);
+        void trimHeads();
+        void letGo (Extra&);
+        void letGoOwn();
         void startPass (double late = 0.0);
         void park();
         bool retrigger();
@@ -195,7 +215,7 @@ namespace kiokuito
         bool jumpWaiting = false;
 
         // milestone 2
-        static constexpr int kExtras = 8;            // three older playheads, and some on their way out
+        static constexpr int kExtras = 12;           // three older playheads, and some on their way out
         Extra extra[kExtras];
         TapeReader second;                           // for the old place while it runs at another speed
         TapeReader among { true };                   // for the deck's own playhead while it is one of several
@@ -216,6 +236,14 @@ namespace kiokuito
         bool armed = false, waitStart = false, waitStop = false, onLine = false, ignoreNext = false;
         bool songRolls = false, songStopped = false;
         double passLeft = 0.0;                       // one-shot recording: frames still to go; 0 = no end
+        // milestone 3
+        float knobSpeed = 1.0f;                      // what Speed and Snap say; rateTarget is that with the note
+        int root = 60, lastNote = -1;
+        bool down[128] {};                           // the keys held down
+        int queued[kMostHeads] {}, queuedNotes = 0;  // notes that start one after the other while recording
+        int lastNotes = NotesOff;
+        double tailStep = 1.0;                       // how fast the tail after a first recording goes on
+
         bool clocked = false, passTold = false;
         double clockLate = 0.0;
         int lastMode = Looping, lastHeads = OneHead;

@@ -5,9 +5,12 @@ of up to five minutes on two decks, play them at any speed forwards and backward
 by the Instruō Lúbadh with firmware V2. It is not a copy, contains no Instruō code, firmware, presets or artwork, and is
 not affiliated with Instruō. The module's manual was used only to understand what the controls do.
 
-In Logic: **Audio FX > Audio Units > particledots > KIOKUITO** (mono, stereo or mono-to-stereo).
+In Logic: **Audio FX > Audio Units > particledots > KIOKUITO** (mono, stereo or mono-to-stereo). To play loops from MIDI
+notes: a Software Instrument track, instrument slot, **AU MIDI-controlled Effects > particledots > KIOKUITO** (see Notes from
+a keyboard).
 
-Status: **milestone 2 of 3 (version 0.2.0) finished: tested in Logic on both Macs on 23 December 2026.** Milestone 3 is next.
+Status: **milestone 3 of 3 (version 0.3.0) built, waiting for its test in Logic.** 0.2.0 was tested on both Macs on
+23 December 2026.
 
 ## First loop
 
@@ -19,8 +22,7 @@ Status: **milestone 2 of 3 (version 0.2.0) finished: tested in Logic on both Mac
 
 ## The controls
 
-Both decks have the same controls. Those marked M3 on the panel come with milestone 3; they already exist for Logic, so
-projects and automation never break, but do nothing yet.
+Both decks have the same controls.
 
 | Control | What it does |
 |---|---|
@@ -36,7 +38,8 @@ projects and automation never break, but do nothing yet.
 | **INPUT** | What the deck records and passes on: silent to +12 dB, 0 dB in the middle. |
 | **DUB LEVEL** | How much of the old sound an overdub keeps. 90% at first; 100% loses nothing. |
 | **OUTPUT** | The loop's level, also for what the other deck is fed. |
-| **SLEW** | How long a change of Speed takes: off, 10 ms to 5 s. Also through zero, and when a reel is let go. |
+| **SLEW** | How long a change of Speed takes: off, 10 ms to 5 s. Also through zero, when a reel is let go, and from note to note. |
+| **TAPE** | How much tape sound, 0 to 100%. TAPE TYPE says which (below). At 0% the loop is untouched. |
 | **The reel** | The ring is the whole loop with its sound; the gold arc is the part that plays; the blue line is the play head (thinner lines: older playheads). Hold or drag the reel with the mouse to stop, push and pull the tape. |
 
 | Modes | What it does |
@@ -49,6 +52,7 @@ projects and automation never break, but do nothing yet.
 | **REC SYNC** | REC waits for Logic's next line to start, and again to stop; pressed again while waiting it is called off. With Logic stopped it waits for Play. One-shot recording starts on the line but ends after its one pass. |
 | **RETRIG EVERY** | Retriggers on Logic's lines while Logic plays. With four heads each line adds one; one-shot plays once a line. |
 | **CLOCK, CLOCK TO** | That many clocks, evenly, in each pass of the playing part (it follows Speed and the newest playhead). They retrigger the other deck, or this one: then the first slice repeats, and with four heads it makes echoes. |
+| **NOTES** | **Pitch**, **Pitch+trig**, **Held**: MIDI notes play the loop (below). |
 
 Lines of 2, 4 and 8 bars are counted from bar 1 as if the time signature never changed. With **When armed** every change of
 the REC switch counts as one press, also in automation. LINK takes in all of these.
@@ -62,9 +66,74 @@ the REC switch counts as one press, also in automation. LINK takes in all of the
 | **MAX LOOP** | 3 or 5 minutes for each deck. Can be changed only while both decks are empty; it never cuts a loop. |
 | **ON PLAY** | **Restart loops**: the loops stop with Logic and start from Start when Logic plays (REC or RETRIG starts a deck while Logic is stopped). **Keep going**: the loops take no notice of Logic's Play and Stop. |
 | **FOLDER** | Where the loop files are kept. Asked once, remembered on this computer. |
+| **TAPE TYPE** | Warm, Wobble, Worn, Broken, for both decks. |
+| **ROOT NOTE** | The note that plays a loop at the Speed knob's own speed: C0 to C6, C3 at first. |
+| **PRESET** | Settings to start from (below). |
 
 Double-click a knob to return it to its default; hold Shift while dragging for finer moves. **Zoom** (top right) is 75 to
 200% and is saved with the project.
+
+## The tape sound
+
+Tape colours only what a loop **plays**. Recordings and files stay clean, so turning Tape down always gives the clean loop
+back, and the track itself is never coloured. What the other deck is fed has the tape sound in it: bounce from deck to deck
+and it builds up.
+
+| At 100% | What it does |
+|---|---|
+| **Warm** | Gentle saturation, softer highs, slightly fuller lows. No hiss, next to no wobble. |
+| **Wobble** | A clear tone that drifts slowly by up to about a quarter tone (44 cents), with a little fast flutter. |
+| **Worn** | Dull and thin, slightly unsteady (15 cents), a soft hiss (-51 dB) while the tape runs, small dips in level. |
+| **Broken** | Heavy distortion, a warble of nearly a semitone (89 cents), a narrow tone, dropouts, hiss (-46 dB). |
+
+The wobble needs room to sway in: at 100% the loop plays up to 9 ms late (Warm 0.3, Worn 2, Broken 8 ms). Two bounces are
+the same (with On play at Restart loops); linked decks wobble together. How the types sound is set by the numbers in one
+place, `tapeRecipe()` in `engine/include/kiokuito/TapeSound.h`.
+
+## Notes from a keyboard
+
+**Logic sends no notes to an Audio FX slot.** Make a Software Instrument track, put KIOKUITO in its instrument slot (AU
+MIDI-controlled Effects > particledots), and choose the audio track to record from in the **Side Chain** menu at the top right
+of its window. The side chain is recorded while the track itself is silent.
+
+The root note plays what the Speed knob says, other notes move that by their semitones; with Speed left of the middle they
+play backwards. A note that would be faster than 4x plays an octave lower, so it stays in tune. Snap moves only the knob.
+
+| NOTES | What it does |
+|---|---|
+| **Pitch** | The last note sets the speed, and it stays when the key is let go. The loop keeps its place. |
+| **Pitch+trig** | Each note also starts the playing part again. With **Four** heads every head follows the newest note; with **4 free** each keeps the note it was started with, so chords are possible. |
+| **Held** | The loop plays only while keys are held, from Start for each key. **One** head: one note at a time. **Four** or **4 free**: chords of up to four. RETRIG, RETRIG EVERY and the clocks start nothing here. |
+
+Slew slides from note to note in the two Pitch modes (not with 4 free). A first recording takes no notice of notes; an
+overdub runs at the newest note's pitch, and with Held, without a key, at the knob's speed. Any MIDI channel; how hard a key
+is struck, pitch bend and pedals are not used. Notes set back to the root when Logic starts (Restart loops).
+
+## Presets
+
+A preset sets LOOP, SOUND and MODES of **both** decks and Tape type. It never touches the loops, REC, INPUT and OUTPUT (the
+knobs and the faders), Feed, Link, Max loop, On play, Root note, the folder or Zoom. The menu shows the one chosen last, also
+when knobs were moved since; choose it again to return to it.
+
+| Preset | What it is for |
+|---|---|
+| **Init** | Everything a preset covers at its default. |
+| **Tape Looper** | Everyday looping: Warm at 40%, older layers fade slowly. |
+| **Clean Looper** | No tape sound, a long smooth join, overdubs lose nothing. |
+| **On the Grid** | Recording starts and stops on Logic's bars; retriggered every 4 bars, so loops of 1, 2 and 4 bars stay in time; Start and Length in sixteenths of the loop. |
+| **Four Heads** | The loop echoes itself with four playheads, a third of its length apart. |
+| **Note Line** | One playhead, started again by every note. |
+| **Note Layers** | Notes over notes, up to four, each at its own pitch. |
+| **Tape Keys** | Chords from a loop while the keys are held, with some Wobble. |
+| **Broken Tape** | Broken at 100%, and a tape that changes its speed slowly. |
+
+They are our own versions of what the module's manual says its presets are for. Two are left out. *Classic* needs fixed-speed
+recording (on the Later list). *Octave-Delay* needs playheads started one by one at different speeds; by hand it goes like
+this, on a deck that holds a loop (a silent one will do):
+
+1. HEADS **4 free**, DUB LEVEL about 60%.
+2. SPEED to 2x, press RETRIG. SPEED back to 1x, press RETRIG. Press **–** once.
+3. Press REC and play: what you play comes back round, and an octave higher as well.
 
 ## Loops and files
 
@@ -96,7 +165,7 @@ and with complete Undo copies of both 470 to 480 MB (at 48 kHz; twice that at 96
 
 CPU, measured on GitHub's machine, in % of one core: 0.2% with both decks playing, 0.3% with both overdubbing, 1% at the most
 extreme setting (both decks overdubbing backwards at 3.5x). Four playheads on both decks: 1% to 1.3%, at the
-most extreme setting 2.2% to 3.1%. The build fails above 2%, and above 4% with four playheads on both decks. GitHub's machines differ: a slow one takes about twice as long as these figures. The measured numbers are on each Actions run (ENGINE-LIMITS).
+most extreme setting 2.2% to 3.1% (without Tape). The build fails above 2%, and above 4% with four playheads on both decks. GitHub's machines differ: a slow one takes about twice as long as these figures. The measured numbers are on each Actions run (ENGINE-LIMITS).
 
 ## How the module maps to the plugin
 
@@ -110,15 +179,16 @@ most extreme setting 2.2% to 3.1%. The build fails above 2%, and above 4% with f
 | Speed, Start, Length, Link | the same |
 | Touch plates | dragging the reels |
 | Time knob: dub level | Dub level |
-| Time knob: crossfade, tape, slew | Fade; Tape (M3), Slew |
+| Time knob: crossfade, tape, slew | Fade, Tape, Slew |
 | Time knob: clock divisions; Clock output | Clock and Clock to |
 | Shift + Time (quantise), monitoring, one-shot modes, multi-tap | Modes |
 | Erase held + Retrigger (remove a tap) | the – button |
-| CV inputs | Logic's automation; 1V/Oct: Notes (M3) |
-| Presets on USB | the Preset menu (M3) |
+| CV inputs | Logic's automation; 1V/Oct: Notes |
+| Presets on USB | the Preset menu |
 
 Decided differently from the module: five minutes instead of ten; the feed takes the other deck's **loop**, never its live
 input, so nothing can howl; the track is heard once however many decks it goes to.
+The tape sound is on the playing only, so it can be turned down again.
 Best guesses, where the manual is silent: the first recording always runs forwards, whatever way Speed points; Retrigger
 while playing backwards starts from the end of the playing part; the shapes of the Speed and Length knobs; with several
 playheads only the newest records; a one-shot loop stays silent when Logic starts.
@@ -133,30 +203,34 @@ Every push runs the **Build KIOKUITO** workflow (GitHub Actions). Nothing is com
    bounces identical; loops in projects at other sample rates; random use of everything; memory and CPU limits. For milestone
    2: every mode by itself and together, recording and retriggering on the lines to the sample at any block size and tempo,
    no clicks in 17 more kinds of automation.
-   **Projects of 0.1.0 sound the same**: today's engine beside the engine of 0.1.0, compared sample by sample (measured
-   difference: rounding, below one part in a million).
+   For milestone 3: each tape type's pitch, tone, level, hiss and lateness; clean to the last bit at 0%; decks that feed each
+   other through it stay bounded; every note in tune and on its sample, chords, held keys, overdubs with notes, Link; no clicks
+   in 18 more kinds of automation.
+   **Projects of 0.1.0 and 0.2.0 sound the same**: today's engine beside the engines of both, compared sample by sample through
+   random use of every control they had (measured: the same to the last bit).
 2. **Loop file test** (same machines): WAV formats and damaged files, disk full, folder gone, moved and renamed files, the
    project's links, several copies of the plugin, saving while recording, the Old loops list and the Trash; also under
    memory- and thread-error checkers.
 3. **Plugin-layer check** (`KiokuitoCheck`): the control list against `check/golden/layout-0.1.0.txt`, saved projects of
    every version, loops coming back with a project, bounces much faster than real time, the side chain, and the panel (every
-   text fits and touches nothing at any setting, later milestones dimmed, what the buttons and status words do, drawing
-   cost). It uploads **panel-pictures**.
+   text fits and touches nothing at any setting, every control works, what the buttons, menus and status words do, drawing
+   cost), notes from MIDI, and what each preset sets and leaves alone. It uploads **panel-pictures**.
 4. **macOS build**: AU and VST3, universal, ad-hoc signed, Apple's **auval** and **pluginval** (strictness 5). Any failure
    makes the build red. Then the package with the shared installer and INSTALL.txt.
 
 ## Reused code (all from particledots repos, none of them changed)
 
-- **TZULATOR**: repo layout, workflow, check program, the panel's controls and drawing method, installer. `Style.h` (first
+- **TZULATOR**: repo layout, workflow, check program, the panel's controls and drawing method, installer, the idea of its preset list. `Style.h` (first
   from **Anamnesis**) is unchanged except for its name, the panel size and the title.
 - **Phenome-Eon**: the idea of one Undo level that copies only what changes, the Steps list of Speed snap, how WAV files are
   read, finding moved files, the long-session test.
-- **Anamnesis**: the crossfaded jump between two places on the tape, the soft limiter's idea.
+- **Anamnesis**: the crossfaded jump between two places on the tape, the soft limiter's idea, and the idea of its Stability
+  effect (a delay that sways, filters and hiss).
 - **Hashigo LPF / MODUQUAD**: being listed as an effect and as a MIDI-controlled effect; the side chain standing in for a
   silent track.
 - **Spotykach**: nothing (its licence, AGPL, would have to come along, and nothing in it was clearly better).
 - **New**: the tape memory in pieces, the deck (recording at any speed, the join that belongs to a place on the tape), the
-  tape reader, feeds and Link, the loop library with its project copies, the reels.
+  tape reader, the four tape types, playheads played by notes, the presets, feeds and Link, the loop library with its project copies, the reels.
 
 ## Folders
 
@@ -190,7 +264,7 @@ Every push runs the **Build KIOKUITO** workflow (GitHub Actions). Nothing is com
 1. **Milestone 1 (0.1.0)**: both decks as a usable tape looper, with files, project saving and the real panel.
 2. **Milestone 2 (0.2.0)**: monitoring, one-shot recording and playing, up to four playheads, quantise, sync to Logic's tempo,
    clock, slew, the Old loops list.
-3. **Milestone 3**: the tape sound, notes from MIDI, presets, polish.
+3. **Milestone 3 (0.3.0)**: the tape sound, notes from MIDI, presets. The last one.
 
 ## Later (ideas, not built unless asked)
 
@@ -200,6 +274,10 @@ Every push runs the **Build KIOKUITO** workflow (GitHub Actions). Nothing is com
 - A reverb in the tape sound.
 
 ## Test results
+
+### 0.3.0 (milestone 3)
+
+Waiting for its test in Logic.
 
 ### 0.2.0 (milestone 2), 23 December 2026: works
 
