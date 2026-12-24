@@ -5,7 +5,7 @@
 // original speed the sample itself comes back, bit for bit. Each deck has its own reader (it remembers the last speed).
 //
 // Several playheads together use "quick" readers: at a steady speed of 1.5x or more it works the filter out once, as a
-// curve for each weight, and then only follows the curves (checked against the exact ones by the engine test).
+// curve for each weight, and then only follows the curves (checked against the exact ones by reader_test).
 
 #pragma once
 
