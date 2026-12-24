@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 — milestone 2 (not yet tested in Logic)
+## 0.2.0 — milestone 2 (tested in Logic on both Macs, 23 December 2026: works, no issues)
 
 - Monitor (On, When armed, Off), One-shot recording and playing, up to four playheads (all at one speed, or each at its own)
   with the minus button, Quantise, Rec sync and Retrig every on Logic's grid, a clock from the loop to either deck, Slew.

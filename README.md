@@ -7,8 +7,7 @@ not affiliated with Instruō. The module's manual was used only to understand wh
 
 In Logic: **Audio FX > Audio Units > particledots > KIOKUITO** (mono, stereo or mono-to-stereo).
 
-Status: **milestone 2 of 3 (version 0.2.0) built, not yet tested in Logic.** Milestone 1 (0.1.0) was tested in Logic on both
-Macs on 23 December 2026: works.
+Status: **milestone 2 of 3 (version 0.2.0) finished: tested in Logic on both Macs on 23 December 2026.** Milestone 3 is next.
 
 ## First loop
 
@@ -96,8 +95,8 @@ Memory is claimed only as sound is recorded: an empty KIOKUITO's engine holds ab
 and with complete Undo copies of both 470 to 480 MB (at 48 kHz; twice that at 96 kHz). The build fails above 30 MB empty or 500 MB full.
 
 CPU, measured on GitHub's machine, in % of one core: 0.2% with both decks playing, 0.3% with both overdubbing, 1% at the most
-extreme setting (both decks overdubbing backwards at 3.5x). The build fails above 2%, and above 4% with four playheads on both
-decks. GitHub's machines differ: a slow one takes about twice as long as these figures. The measured numbers are on each Actions run (ENGINE-LIMITS).
+extreme setting (both decks overdubbing backwards at 3.5x). Four playheads on both decks: 1% to 1.3%, at the
+most extreme setting 2.2% to 3.1%. The build fails above 2%, and above 4% with four playheads on both decks. GitHub's machines differ: a slow one takes about twice as long as these figures. The measured numbers are on each Actions run (ENGINE-LIMITS).
 
 ## How the module maps to the plugin
 
@@ -201,6 +200,15 @@ Every push runs the **Build KIOKUITO** workflow (GitHub Actions). Nothing is com
 - A reverb in the tape sound.
 
 ## Test results
+
+### 0.2.0 (milestone 2), 23 December 2026: works
+
+Tested by Bryn in Logic on both Macs (M4 Mac mini and Intel Mac): everything works exactly as described. The build tested is
+Actions run 51473018143 (commit ec2f24a).
+
+The test list covered: a project saved by 0.1.0; Rec sync of 4 bars with Logic's cycle jumping back; When armed (arm, record,
+stop); one-shot recording and playing; four playheads and the minus button; Slew from 1x to -1x; the Old loops list, moving a
+replaced copy to the Trash, and reopening the project.
 
 ### 0.1.0 (milestone 1), 23 December 2026: works
 
