@@ -72,9 +72,9 @@ namespace kiokuito
                 break;
             default:                                 // Warm
                 r.wowMs = 0.10 * a;                  r.wowHz = 0.7;
-                r.highCut = cut (20000.0, 8500.0);   r.lowCut = cut (5.0, 20.0);
-                r.lift = 1.5 * a;
-                r.drive = 1.8 * a;
+                r.highCut = cut (20000.0, 5500.0);   r.lowCut = cut (5.0, 20.0);
+                r.lift = 3.5 * a;
+                r.drive = 4.0 * a;
                 break;
         }
         return r;

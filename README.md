@@ -9,7 +9,7 @@ In Logic: **Audio FX > Audio Units > particledots > KIOKUITO** (mono, stereo or 
 notes: a Software Instrument track, instrument slot, **AU MIDI-controlled Effects > particledots > KIOKUITO** (see Notes from
 a keyboard).
 
-Status: **milestone 3 of 3 (version 0.3.0) built, waiting for its test in Logic.** 0.2.0 was tested on both Macs on
+Status: **milestone 3 of 3 built; version 0.3.1 (a stronger Warm) is waiting for its test in Logic.** 0.2.0 was tested on both Macs on
 23 December 2026.
 
 ## First loop
@@ -81,7 +81,7 @@ and it builds up.
 
 | At 100% | What it does |
 |---|---|
-| **Warm** | Gentle saturation, softer highs, slightly fuller lows. No hiss, next to no wobble. |
+| **Warm** | Clear saturation that grows with the level, softer highs (-9 dB at 8 kHz), fuller lows (+3 dB). No hiss, next to no wobble. |
 | **Wobble** | A clear tone that drifts slowly by up to about a quarter tone (44 cents), with a little fast flutter. |
 | **Worn** | Dull and thin, slightly unsteady (15 cents), a soft hiss (-51 dB) while the tape runs, small dips in level. |
 | **Broken** | Heavy distortion, a warble of nearly a semitone (89 cents), a narrow tone, dropouts, hiss (-46 dB). |

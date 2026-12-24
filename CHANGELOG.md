@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.1 — a stronger Warm (built; not yet tested in Logic)
+
+- Tape type Warm was hardly to be heard, even at 100%. It now has more saturation, softer highs and fuller lows: at 100%
+  8 kHz is 9 dB down (was 2.7) and 80 Hz 2.8 dB up (was 1). Still no hiss and next to no wobble, and loud sounds keep their level.
+- Projects saved with 0.3.0 that use Warm sound warmer, and so do the presets Tape Looper (Warm at 40%) and Four Heads (25%).
+- Nothing else changed: Wobble, Worn, Broken, the notes, the settings of the presets and the controls are as in 0.3.0.
+
 ## 0.3.0 — milestone 3 (built; not yet tested in Logic)
 
 - The tape sound: Tape on each deck, 0 to 100%, and four types (Warm, Wobble, Worn, Broken). On what a loop plays and what the

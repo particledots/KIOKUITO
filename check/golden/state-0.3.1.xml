@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<Parameters zoom="3" preset="6" pluginVersion="0.3.1">
+  <PARAM id="auxIn" value="-0.7016657590866089"/>
+  <PARAM id="auxOut" value="0.3867580890655518"/>
+  <PARAM id="clockDivA" value="10.0"/>
+  <PARAM id="clockDivB" value="13.0"/>
+  <PARAM id="clockToA" value="1.0"/>
+  <PARAM id="clockToB" value="2.0"/>
+  <PARAM id="dubA" value="0.6218571662902832"/>
+  <PARAM id="dubB" value="0.3025157451629639"/>
+  <PARAM id="eraseA" value="0.0"/>
+  <PARAM id="eraseB" value="0.0"/>
+  <PARAM id="fadeA" value="1.000437378883362"/>
+  <PARAM id="fadeB" value="6.025687217712402"/>
+  <PARAM id="feedAB" value="0.04689643532037735"/>
+  <PARAM id="feedBA" value="0.5606431365013123"/>
+  <PARAM id="headOffA" value="0.0"/>
+  <PARAM id="headOffB" value="0.0"/>
+  <PARAM id="headsA" value="2.0"/>
+  <PARAM id="headsB" value="0.0"/>
+  <PARAM id="inLevelA" value="0.9875504970550537"/>
+  <PARAM id="inLevelB" value="0.6944930553436279"/>
+  <PARAM id="lengthA" value="0.4792898595333099"/>
+  <PARAM id="lengthB" value="0.3637146353721619"/>
+  <PARAM id="link" value="0.0"/>
+  <PARAM id="maxLoop" value="0.0"/>
+  <PARAM id="monitorA" value="1.0"/>
+  <PARAM id="monitorB" value="0.0"/>
+  <PARAM id="notesA" value="2.0"/>
+  <PARAM id="notesB" value="3.0"/>
+  <PARAM id="onPlay" value="1.0"/>
+  <PARAM id="outLevelA" value="0.1981410831212997"/>
+  <PARAM id="outLevelB" value="0.9233680963516235"/>
+  <PARAM id="playModeA" value="0.0"/>
+  <PARAM id="playModeB" value="0.0"/>
+  <PARAM id="quantA" value="3.0"/>
+  <PARAM id="quantB" value="6.0"/>
+  <PARAM id="recA" value="0.0"/>
+  <PARAM id="recB" value="0.0"/>
+  <PARAM id="recModeA" value="1.0"/>
+  <PARAM id="recModeB" value="0.0"/>
+  <PARAM id="recStyleA" value="1.0"/>
+  <PARAM id="recStyleB" value="0.0"/>
+  <PARAM id="recSyncA" value="5.0"/>
+  <PARAM id="recSyncB" value="7.0"/>
+  <PARAM id="retrigA" value="0.0"/>
+  <PARAM id="retrigB" value="0.0"/>
+  <PARAM id="retrigEveryA" value="3.0"/>
+  <PARAM id="retrigEveryB" value="2.0"/>
+  <PARAM id="rootNote" value="87.0"/>
+  <PARAM id="slewA" value="0.79156494140625"/>
+  <PARAM id="slewB" value="0.07961211353540421"/>
+  <PARAM id="snapA" value="0.0"/>
+  <PARAM id="snapB" value="2.0"/>
+  <PARAM id="speedA" value="0.9257384538650513"/>
+  <PARAM id="speedB" value="0.6360881328582764"/>
+  <PARAM id="startA" value="0.707034707069397"/>
+  <PARAM id="startB" value="0.1858305931091309"/>
+  <PARAM id="tapeA" value="0.9117152094841003"/>
+  <PARAM id="tapeB" value="0.03059307113289833"/>
+  <PARAM id="tapeType" value="3.0"/>
+  <PARAM id="undoA" value="0.0"/>
+  <PARAM id="undoB" value="0.0"/>
+  <LOOP deck="0" nowId="a1b2c3d4e5f60718" nowPath="/Volumes/Loops/KIOKUITO/Project loops/2026-12-23 09.00.00 A.wav"
+        nowInFolder="Project loops/2026-12-23 09.00.00 A.wav"/>
+  <LOOP deck="1" nowId="1122334455667788" nowPath="/Volumes/Loops/KIOKUITO/Project loops/2026-12-23 09.00.00 B.wav"
+        nowInFolder="Project loops/2026-12-23 09.00.00 B.wav"/>
+  <OLDLOOPS ids="99aa bb00cc11dd22ee33"/>
+</Parameters>

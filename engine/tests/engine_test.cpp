@@ -1237,7 +1237,7 @@ static void testTapeSound()
             const double bass = gain (80.0, 0.02f), mid = gain (1000.0, 0.02f), loud = gain (700.0, 0.6f), high = gain (8000.0, 0.02f);
             const double wanted[4] = { 0.0, 0.0, 2.0, 3.0 };
             CHECK (std::fabs (mid - wanted[type]) < 1.6 && std::fabs (loud - mid) < 1.2, "%s: level %+.1f dB quiet, %+.1f dB loud", names[type], mid, loud);
-            CHECK (type == TapeWarm ? bass > 0.7 && bass < 1.6 && high < -1.5 && high > -5.0 : type == TapeWobble ? high > -1.0 && std::fabs (bass) < 0.5 : high < -10.0 && bass < -9.0, "%s: lows %+.1f dB, highs %+.1f dB", names[type], bass, high);
+            CHECK (type == TapeWarm ? bass > 2.0 && bass < 3.6 && high < -7.0 && high > -11.0 : type == TapeWobble ? high > -1.0 && std::fabs (bass) < 0.5 : high < -10.0 && bass < -9.0, "%s: lows %+.1f dB, highs %+.1f dB", names[type], bass, high);
             const auto still = play ({}, 0.0f, 3.0), runs = play ({}, 1.0f, 3.0);
             const double hiss = 20.0 * std::log10 (rms (runs, from, (long) runs.size()) + 1e-12);
             CHECK (peak (still, 0, (long) still.size()) < 1e-12f && (type < TapeWorn ? hiss < -200.0 : hiss > -58.0 && hiss < -42.0), "%s: hiss %.0f dB while the tape runs, none when it stands", names[type], hiss);

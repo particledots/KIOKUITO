@@ -45,7 +45,7 @@ static int checks = 0, failures = 0;
     } while (0)
 
 static constexpr int kShippedControls = 61;                   // 0.1.0
-static const char* const kVersions[] = { "0.1.0", "0.2.0", "0.3.0" };  // every version whose saved state is stored in golden/
+static const char* const kVersions[] = { "0.1.0", "0.2.0", "0.3.0", "0.3.1" };  // every version whose saved state is stored in golden/
 using Proc = KiokuitoAudioProcessor;
 
 static std::vector<juce::RangedAudioParameter*> allParams (Proc& proc)
