@@ -9,8 +9,8 @@ In Logic: **Audio FX > Audio Units > particledots > KIOKUITO** (mono, stereo or 
 notes: a Software Instrument track, instrument slot, **AU MIDI-controlled Effects > particledots > KIOKUITO** (see Notes from
 a keyboard).
 
-Status: **milestone 3 of 3 built; version 0.3.1 (a stronger Warm) is waiting for its test in Logic.** 0.2.0 was tested on both Macs on
-23 December 2026.
+Status: **finished. Version 0.3.1, all three milestones, tested in Logic on 23 December 2026: works.** (0.1.0 and 0.2.0 were
+tested on both Macs, 0.3.0 and 0.3.1 on the Intel Mac, as planned.)
 
 ## First loop
 
@@ -276,9 +276,22 @@ Every push runs the **Build KIOKUITO** workflow (GitHub Actions). Nothing is com
 
 ## Test results
 
-### 0.3.0 (milestone 3)
+### 0.3.1 (a stronger Warm), 23 December 2026: works
 
-Waiting for its test in Logic.
+Tested by Bryn in Logic on the Intel Mac: "works and sounds great now". The build tested is Actions run 51515428918 (commit
+3ae9faf). It was built on one of GitHub's Intel Macs, so the automatic tests on macOS covered the Intel half; the Apple Silicon
+half is in the package but was not run.
+
+The test: Tape type Warm, at 100% and at 50%.
+
+### 0.3.0 (milestone 3), 23 December 2026: works, except that Warm was too weak
+
+Tested by Bryn in Logic on the Intel Mac. The build tested is Actions run 51488027345 (commit 85bdfad). One finding: Warm made
+hardly any difference, even at 100% (changed in 0.3.1). Everything else works as described.
+
+The test list covered: a project saved by 0.2.0 sounds as before; the four tape types; loading KIOKUITO in the instrument slot;
+Tape Keys with single notes and chords; Note Line; recording through the side chain; the other presets; saving, closing and
+reopening the project.
 
 ### 0.2.0 (milestone 2), 23 December 2026: works
 
